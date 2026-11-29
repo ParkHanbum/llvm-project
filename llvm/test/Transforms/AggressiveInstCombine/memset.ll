@@ -186,15 +186,73 @@ entry:
   ret void
 }
 
+define void @length_0_or_2(ptr %dst, i8 %value, i64 %n) !prof !0 {
+; CHECK-LABEL: define void @length_0_or_2(
+; CHECK-SAME: ptr [[DST:%.*]], i8 [[VALUE:%.*]], i64 [[N:%.*]]) !prof [[PROF0]] {
+; CHECK-NEXT:  [[ENTRY:.*:]]
+; CHECK-NEXT:    [[LEN:%.*]] = and i64 [[N]], 2
+; CHECK-NEXT:    call void @llvm.memset.p0.i64(ptr [[DST]], i8 [[VALUE]], i64 [[LEN]], i1 false), !prof [[PROF4:![0-9]+]]
+; CHECK-NEXT:    ret void
+;
+entry:
+  %len = and i64 %n, 2
+  call void @llvm.memset.p0.i64(ptr %dst, i8 %value, i64 %len, i1 false), !prof !5
+  ret void
+}
+
+define void @length_0_or_2_volatile(ptr %dst, i8 %value, i64 %n) {
+; CHECK-LABEL: define void @length_0_or_2_volatile(
+; CHECK-SAME: ptr [[DST:%.*]], i8 [[VALUE:%.*]], i64 [[N:%.*]]) {
+; CHECK-NEXT:  [[ENTRY:.*:]]
+; CHECK-NEXT:    [[LEN:%.*]] = and i64 [[N]], 2
+; CHECK-NEXT:    call void @llvm.memset.p0.i64(ptr [[DST]], i8 [[VALUE]], i64 [[LEN]], i1 true)
+; CHECK-NEXT:    ret void
+;
+entry:
+  %len = and i64 %n, 2
+  call void @llvm.memset.p0.i64(ptr %dst, i8 %value, i64 %len, i1 true)
+  ret void
+}
+
+define void @length_0_or_3(ptr %dst, i8 %value, i1 %take) {
+; CHECK-LABEL: define void @length_0_or_3(
+; CHECK-SAME: ptr [[DST:%.*]], i8 [[VALUE:%.*]], i1 [[TAKE:%.*]]) {
+; CHECK-NEXT:  [[ENTRY:.*:]]
+; CHECK-NEXT:    [[LEN:%.*]] = select i1 [[TAKE]], i64 3, i64 0
+; CHECK-NEXT:    call void @llvm.memset.p0.i64(ptr [[DST]], i8 [[VALUE]], i64 [[LEN]], i1 false)
+; CHECK-NEXT:    ret void
+;
+entry:
+  %len = select i1 %take, i64 3, i64 0
+  call void @llvm.memset.p0.i64(ptr %dst, i8 %value, i64 %len, i1 false)
+  ret void
+}
+
+define void @length_mask_3(ptr %dst, i8 %value, i64 %n) {
+; CHECK-LABEL: define void @length_mask_3(
+; CHECK-SAME: ptr [[DST:%.*]], i8 [[VALUE:%.*]], i64 [[N:%.*]]) {
+; CHECK-NEXT:  [[ENTRY:.*:]]
+; CHECK-NEXT:    [[LEN:%.*]] = and i64 [[N]], 3
+; CHECK-NEXT:    call void @llvm.memset.p0.i64(ptr [[DST]], i8 [[VALUE]], i64 [[LEN]], i1 false)
+; CHECK-NEXT:    ret void
+;
+entry:
+  %len = and i64 %n, 3
+  call void @llvm.memset.p0.i64(ptr %dst, i8 %value, i64 %len, i1 false)
+  ret void
+}
+
 !0 = !{!"function_entry_count", i32 10}
 !1 = !{!"VP", i32 1, i64 5, i64 0, i64 2, i64 1, i64 3}
 !2 = !{!"VP", i32 1, i64 5, i64 1, i64 5}
 !3 = !{!"VP", i32 1, i64 5, i64 2, i64 4, i64 3, i64 1}
 !4 = !{!"VP", i32 1, i64 5, i64 0, i64 0, i64 1, i64 0}
+!5 = !{!"VP", i32 1, i64 10, i64 0, i64 4, i64 2, i64 6}
 
 ;.
 ; CHECK: [[PROF0]] = !{!"function_entry_count", i32 10}
 ; CHECK: [[PROF1]] = !{!"unknown", !"aggressive-instcombine"}
 ; CHECK: [[PROF2]] = !{!"branch_weights", i32 3, i32 2}
 ; CHECK: [[PROF3]] = !{!"branch_weights", i32 5, i32 0}
+; CHECK: [[PROF4]] = !{!"VP", i32 1, i64 10, i64 0, i64 4, i64 2, i64 6}
 ;.
