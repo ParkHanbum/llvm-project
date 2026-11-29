@@ -25,6 +25,7 @@
 #include "llvm/Analysis/TargetTransformInfo.h"
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/DataLayout.h"
+#include "llvm/IR/DebugInfo.h"
 #include "llvm/IR/Dominators.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/IRBuilder.h"
@@ -39,6 +40,7 @@
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/BuildLibCalls.h"
 #include "llvm/Transforms/Utils/Local.h"
+#include "llvm/Transforms/Utils/VNCoercion.h"
 
 using namespace llvm;
 using namespace PatternMatch;
@@ -2585,38 +2587,63 @@ static bool foldMulHigh(Instruction &I) {
   return false;
 }
 
-/// Guard a memset whose nonconstant length is known to be in [0, 1].
-/// Inserts a conditional branch around the memset and specialises the
-/// executed path to a one-byte store.
-static bool foldMemSetZeroOrOneLength(Instruction &I, const DataLayout &DL,
-                                      TargetLibraryInfo &TLI,
-                                      AssumptionCache &AC, DominatorTree &DT,
-                                      bool &MadeCFGChange) {
+/// Fold small constant-length memsets to integer stores in the same block.
+/// For a nonconstant length known to be zero or a fixed size of one or two
+/// bytes, execute a store of that size only when the length is nonzero.
+static bool foldMemSet(Instruction &I, const DataLayout &DL,
+                       TargetLibraryInfo &TLI, AssumptionCache &AC,
+                       DominatorTree &DT, bool &MadeCFGChange) {
   auto *MI = dyn_cast<MemSetInst>(&I);
-  if (!MI || isa<ConstantInt>(MI->getLength()))
+  if (!MI)
     return false;
 
+  if (const auto *Length = dyn_cast<ConstantInt>(MI->getLength())) {
+    // Use InstCombine's eight-byte limit. Include non-power-of-two widths
+    // to expose the exact write range to subsequent store optimizations.
+    uint64_t Size = Length->getLimitedValue();
+    if (MI->isVolatile() || Size == 0 || Size > 8)
+      return false;
+
+    IRBuilder<> B(MI);
+    Type *Ty = B.getIntNTy(Size * 8);
+    Value *Fill =
+        VNCoercion::getMemInstValueForLoad(MI, /*Offset=*/0, Ty, MI, DL);
+    StoreInst *Store = B.CreateAlignedStore(Fill, MI->getRawDest(),
+                                            MI->getDestAlign().valueOrOne());
+    Store->setAAMetadata(MI->getAAMetadata());
+    Store->copyMetadata(
+        *MI, {LLVMContext::MD_DIAssignID, LLVMContext::MD_access_group});
+    for (DbgVariableRecord *Assign : at::getDVRAssignmentMarkers(Store))
+      if (llvm::is_contained(Assign->location_ops(), MI->getValue()))
+        Assign->replaceVariableLocationOp(MI->getValue(), Fill);
+    MI->eraseFromParent();
+    return true;
+  }
+
   SimplifyQuery SQ(DL, &TLI, &DT, &AC, MI);
-  KnownBits KnownLen = computeKnownBits(MI->getLength(), SQ);
-  if (!KnownLen.getMaxValue().isOne())
+  APInt MaxLen = computeKnownBits(MI->getLength(), SQ).getMaxValue();
+  // A power-of-two maximum leaves only one bit that can be set.
+  if (!MaxLen.isPowerOf2() || MaxLen.ugt(2) ||
+      (MI->isVolatile() && !MaxLen.isOne()))
     return false;
+  unsigned StoreSize = MaxLen.getZExtValue();
 
   uint64_t TotalCount;
   SmallVector<InstrProfValueData> MemsetVPMetadata = getValueProfDataFromInst(
       I, InstrProfValueKind::IPVK_MemOPSize, 2, TotalCount);
   std::optional<uint64_t> ZeroCount = std::nullopt;
-  std::optional<uint64_t> OneCount = std::nullopt;
+  std::optional<uint64_t> NonZeroCount = std::nullopt;
   for (const auto [MemOpSize, SizeFrequency] : MemsetVPMetadata) {
     if (MemOpSize == 0)
       ZeroCount = SizeFrequency;
-    else if (MemOpSize == 1)
-      OneCount = SizeFrequency;
+    else if (MemOpSize == StoreSize)
+      NonZeroCount = SizeFrequency;
   }
   // If we only have one value in the profile, we assume that the other is zero.
   if (MemsetVPMetadata.size() == 1) {
     if (ZeroCount.has_value())
-      OneCount = 0;
-    else if (OneCount.has_value())
+      NonZeroCount = 0;
+    else if (NonZeroCount.has_value())
       ZeroCount = 0;
   }
 
@@ -2629,15 +2656,26 @@ static bool foldMemSetZeroOrOneLength(Instruction &I, const DataLayout &DL,
       /*BranchWeights=*/nullptr, &DTU);
 
   Instruction &IsNonZeroBranch = *HeadBlock->getTerminator();
-  if (!ProfcheckDisableMetadataFixes && OneCount.has_value() &&
-      ZeroCount.has_value() && (*OneCount + *ZeroCount > 0))
-    setFittedBranchWeights(IsNonZeroBranch, {*OneCount, *ZeroCount}, false);
+  if (!ProfcheckDisableMetadataFixes && NonZeroCount.has_value() &&
+      ZeroCount.has_value() && (*NonZeroCount + *ZeroCount > 0))
+    setFittedBranchWeights(IsNonZeroBranch, {*NonZeroCount, *ZeroCount}, false);
   else
     setExplicitlyUnknownBranchWeightsIfProfiled(IsNonZeroBranch, DEBUG_TYPE);
 
   IRBuilder<> StoreBuilder(ThenTerm);
-  StoreInst *Store = StoreBuilder.CreateAlignedStore(
-      MI->getValue(), MI->getDest(), MI->getDestAlign(), MI->isVolatile());
+  StoreInst *Store;
+  if (StoreSize == 1) {
+    Store = StoreBuilder.CreateAlignedStore(
+        MI->getValue(), MI->getDest(), MI->getDestAlign(), MI->isVolatile());
+  } else {
+    Type *Ty = StoreBuilder.getIntNTy(StoreSize * 8);
+    Value *Fill =
+        VNCoercion::getMemInstValueForLoad(MI, /*Offset=*/0, Ty, ThenTerm, DL);
+    Store = StoreBuilder.CreateAlignedStore(Fill, MI->getRawDest(),
+                                            MI->getDestAlign().valueOrOne());
+    Store->setAAMetadata(MI->getAAMetadata());
+    Store->copyMetadata(*MI, LLVMContext::MD_access_group);
+  }
   Store->copyMetadata(*MI, LLVMContext::MD_DIAssignID);
   MI->eraseFromParent();
   ++NumMemSetsGuarded;
@@ -2705,7 +2743,7 @@ static bool foldUnusualPatterns(Function &F, DominatorTree &DT,
           MadeChange = true;
           break;
         }
-        if (foldMemSetZeroOrOneLength(I, DL, TLI, AC, DT, MadeCFGChange))
+        if (foldMemSet(I, DL, TLI, AC, DT, MadeCFGChange))
           MadeChange = true;
         break;
       default:;

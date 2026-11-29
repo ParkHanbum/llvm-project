@@ -9,7 +9,7 @@ declare void @llvm.memset.inline.p0.i64(ptr, i8, i64 immarg, i1 immarg)
 define void @one_byte_inline(ptr %p, i8 %value) {
 ; CHECK-LABEL: define void @one_byte_inline(
 ; CHECK-SAME: ptr [[P:%.*]], i8 [[VALUE:%.*]]) {
-; CHECK-NEXT:    call void @llvm.memset.inline.p0.i64(ptr align 2 [[P]], i8 [[VALUE]], i64 1, i1 false)
+; CHECK-NEXT:    store i8 [[VALUE]], ptr [[P]], align 2
 ; CHECK-NEXT:    ret void
 ;
   call void @llvm.memset.inline.p0.i64(ptr align 2 %p, i8 %value, i64 1, i1 false)
@@ -22,7 +22,7 @@ define void @two_bytes_between_stores(ptr align 4 %p, i8 %first, i8 %last) {
 ; CHECK-NEXT:    [[MIDDLE:%.*]] = getelementptr inbounds i8, ptr [[P]], i64 1
 ; CHECK-NEXT:    [[END:%.*]] = getelementptr inbounds i8, ptr [[P]], i64 3
 ; CHECK-NEXT:    store i8 [[FIRST]], ptr [[P]], align 4
-; CHECK-NEXT:    call void @llvm.memset.p0.i64(ptr [[MIDDLE]], i8 -91, i64 2, i1 false)
+; CHECK-NEXT:    store i16 -23131, ptr [[MIDDLE]], align 1
 ; CHECK-NEXT:    store i8 [[LAST]], ptr [[END]], align 1
 ; CHECK-NEXT:    ret void
 ;
@@ -40,7 +40,12 @@ define void @three_bytes_between_stores(ptr align 8 %p, i8 %first, i8 %value, i3
 ; CHECK-NEXT:    [[MIDDLE:%.*]] = getelementptr inbounds i8, ptr [[P]], i64 1
 ; CHECK-NEXT:    [[END:%.*]] = getelementptr inbounds i8, ptr [[P]], i64 4
 ; CHECK-NEXT:    store i8 [[FIRST]], ptr [[P]], align 8
-; CHECK-NEXT:    call void @llvm.memset.p0.i64(ptr align 1 [[MIDDLE]], i8 [[VALUE]], i64 3, i1 false)
+; CHECK-NEXT:    [[TMP1:%.*]] = zext i8 [[VALUE]] to i24
+; CHECK-NEXT:    [[TMP2:%.*]] = shl i24 [[TMP1]], 8
+; CHECK-NEXT:    [[TMP3:%.*]] = or i24 [[TMP1]], [[TMP2]]
+; CHECK-NEXT:    [[TMP4:%.*]] = shl i24 [[TMP3]], 8
+; CHECK-NEXT:    [[TMP5:%.*]] = or i24 [[TMP1]], [[TMP4]]
+; CHECK-NEXT:    store i24 [[TMP5]], ptr [[MIDDLE]], align 1
 ; CHECK-NEXT:    store i32 [[LAST]], ptr [[END]], align 4
 ; CHECK-NEXT:    ret void
 ;
@@ -55,7 +60,7 @@ define void @three_bytes_between_stores(ptr align 8 %p, i8 %first, i8 %value, i3
 define void @eight_bytes_addrspace(ptr addrspace(1) %p) {
 ; CHECK-LABEL: define void @eight_bytes_addrspace(
 ; CHECK-SAME: ptr addrspace(1) [[P:%.*]]) {
-; CHECK-NEXT:    call void @llvm.memset.p1.i64(ptr addrspace(1) align 4 [[P]], i8 90, i64 8, i1 false), !alias.scope [[META0:![0-9]+]], !noalias [[META3:![0-9]+]], !llvm.access.group [[ACC_GRP6:![0-9]+]]
+; CHECK-NEXT:    store i64 6510615555426900570, ptr addrspace(1) [[P]], align 4, !alias.scope [[META0:![0-9]+]], !noalias [[META3:![0-9]+]], !llvm.access.group [[ACC_GRP6:![0-9]+]]
 ; CHECK-NEXT:    ret void
 ;
   call void @llvm.memset.p1.i64(ptr addrspace(1) align 4 %p, i8 90, i64 8, i1 false), !alias.scope !0, !noalias !3, !llvm.access.group !6

@@ -191,7 +191,15 @@ define void @length_0_or_2(ptr %dst, i8 %value, i64 %n) !prof !0 {
 ; CHECK-SAME: ptr [[DST:%.*]], i8 [[VALUE:%.*]], i64 [[N:%.*]]) !prof [[PROF0]] {
 ; CHECK-NEXT:  [[ENTRY:.*:]]
 ; CHECK-NEXT:    [[LEN:%.*]] = and i64 [[N]], 2
-; CHECK-NEXT:    call void @llvm.memset.p0.i64(ptr [[DST]], i8 [[VALUE]], i64 [[LEN]], i1 false), !prof [[PROF4:![0-9]+]]
+; CHECK-NEXT:    [[MEMSET_NOTZERO:%.*]] = icmp ne i64 [[LEN]], 0
+; CHECK-NEXT:    br i1 [[MEMSET_NOTZERO]], label %[[BB0:.*]], label %[[BB4:.*]], !prof [[PROF4:![0-9]+]]
+; CHECK:       [[BB0]]:
+; CHECK-NEXT:    [[TMP1:%.*]] = zext i8 [[VALUE]] to i16
+; CHECK-NEXT:    [[TMP2:%.*]] = shl i16 [[TMP1]], 8
+; CHECK-NEXT:    [[TMP3:%.*]] = or i16 [[TMP1]], [[TMP2]]
+; CHECK-NEXT:    store i16 [[TMP3]], ptr [[DST]], align 1
+; CHECK-NEXT:    br label %[[BB4]]
+; CHECK:       [[BB4]]:
 ; CHECK-NEXT:    ret void
 ;
 entry:
@@ -254,5 +262,5 @@ entry:
 ; CHECK: [[PROF1]] = !{!"unknown", !"aggressive-instcombine"}
 ; CHECK: [[PROF2]] = !{!"branch_weights", i32 3, i32 2}
 ; CHECK: [[PROF3]] = !{!"branch_weights", i32 5, i32 0}
-; CHECK: [[PROF4]] = !{!"VP", i32 1, i64 10, i64 0, i64 4, i64 2, i64 6}
+; CHECK: [[PROF4]] = !{!"branch_weights", i32 6, i32 4}
 ;.
