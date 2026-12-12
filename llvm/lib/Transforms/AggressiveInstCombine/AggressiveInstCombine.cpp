@@ -36,6 +36,7 @@
 #include "llvm/ProfileData/InstrProf.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Support/MathExtras.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/BuildLibCalls.h"
 #include "llvm/Transforms/Utils/Local.h"
@@ -59,16 +60,32 @@ STATISTIC(NumMemSetsGuarded, "Number of memsets guarded for a zero length");
 STATISTIC(NumTableBasedLowBitsMask,
           "Number of low-bits mask table loads folded to (1 << i) - 1");
 
+// Count each single-use load/store/load/store pattern once, at the first
+// failed check or at the selected transform.
+STATISTIC(NumCopyCandidates,
+          "Number of single-use scalar copy pairs considered");
+STATISTIC(NumCopyNonAdjacent, "Number of copy pairs without proven adjacency");
+STATISTIC(NumCopyOffsetMismatch,
+          "Number of copy pairs rejected by the 16-byte offset heuristic");
+STATISTIC(NumCopyUnsupportedMetadata,
+          "Number of copy pairs with unsupported metadata");
+STATISTIC(NumCopyMayAlias,
+          "Number of copy pairs that may have a store-to-load dependence");
 STATISTIC(NumWideCopies, "Number of adjacent copies widened");
 STATISTIC(NumReorderedCopies, "Number of adjacent copies reordered");
 
-enum class LoadStoreMode { Off, Copy };
-static cl::opt<LoadStoreMode> CopyMode(
-    "aic-load-store", cl::Hidden, cl::init(LoadStoreMode::Off),
-    cl::desc("Combine adjacent copies in AggressiveInstCombine"),
-    cl::values(clEnumValN(LoadStoreMode::Off, "off", "Keep scalar copy order"),
-               clEnumValN(LoadStoreMode::Copy, "copy",
-                          "Widen or reorder adjacent copies")));
+// Each reordered pair has exactly one reason for keeping the scalar accesses.
+STATISTIC(NumCopyIllegalType,
+          "Number of copies reordered due to an illegal vector type");
+STATISTIC(NumCopyIllegalAccess,
+          "Number of copies reordered due to illegal vector accesses");
+STATISTIC(
+    NumCopySlowAccess,
+    "Number of copies reordered due to slow or illegal misaligned access");
+STATISTIC(NumCopyInvalidCost,
+          "Number of copies reordered due to an invalid cost");
+STATISTIC(NumCopyNoCostGain,
+          "Number of copies reordered because widening was not cheaper");
 
 static cl::opt<unsigned> MaxInstrsToScan(
     "aggressive-instcombine-max-scan-instrs", cl::init(64), cl::Hidden,
@@ -1666,8 +1683,7 @@ struct CopyPair {
 } // end anonymous namespace
 
 static bool canCombineCopies(const Function &F) {
-  return CopyMode == LoadStoreMode::Copy && !F.hasOptSize() &&
-         !F.hasFnAttribute(Attribute::NoImplicitFloat) &&
+  return !F.hasOptSize() && !F.hasFnAttribute(Attribute::NoImplicitFloat) &&
          !F.hasFnAttribute(Attribute::Naked) &&
          !F.hasFnAttribute(Attribute::SanitizeThread) &&
          !F.hasFnAttribute(Attribute::SanitizeAddress) &&
@@ -1688,19 +1704,17 @@ static bool hasOnlyAATags(const Instruction &I) {
   });
 }
 
-static bool areAdjacentCopyLanes(Value *P0, Value *P1, const DataLayout &DL) {
+static bool getAdjacentCopyOffset(Value *P0, Value *P1, const DataLayout &DL,
+                                  int64_t &Offset0) {
   if (P0->getType() != P1->getType())
     return false;
-  int64_t Offset0, Offset1;
+  int64_t Offset1, Distance;
   Value *Base0 = GetPointerBaseWithConstantOffset(P0, Offset0, DL,
                                                   /*AllowNonInbounds=*/false);
   Value *Base1 = GetPointerBaseWithConstantOffset(P1, Offset1, DL,
                                                   /*AllowNonInbounds=*/false);
-
-  // Avoid taking the middle two lanes of adjacent 16-byte groups. This is a
-  // relative offset heuristic, so it cannot increase the access alignment.
   return Base0 == Base1 && Base0->getType() == P0->getType() &&
-         Offset0 % 16 == 0 && Offset1 == Offset0 + 8;
+         !SubOverflow(Offset1, Offset0, Distance) && Distance == 8;
 }
 
 /// Match two direct copies in load, store, load, store order. By requiring
@@ -1744,26 +1758,46 @@ static std::optional<CopyPair> matchCopyPair(StoreInst &S1,
       PreviousAccess() != L0)
     return std::nullopt;
 
-  if (!areAdjacentCopyLanes(L0->getPointerOperand(), L1->getPointerOperand(),
-                            DL) ||
-      !areAdjacentCopyLanes(S0->getPointerOperand(), S1.getPointerOperand(),
-                            DL) ||
-      !hasOnlyAATags(*L0) || !hasOnlyAATags(*S0) || !hasOnlyAATags(*L1) ||
-      !hasOnlyAATags(S1))
+  ++NumCopyCandidates;
+  int64_t SrcOffset, DstOffset;
+  if (!getAdjacentCopyOffset(L0->getPointerOperand(), L1->getPointerOperand(),
+                             DL, SrcOffset) ||
+      !getAdjacentCopyOffset(S0->getPointerOperand(), S1.getPointerOperand(),
+                             DL, DstOffset)) {
+    ++NumCopyNonAdjacent;
     return std::nullopt;
+  }
 
-  if (!AA.isNoAlias(MemoryLocation::get(S0).getWithoutAATags(),
-                    MemoryLocation::get(L1).getWithoutAATags()))
+  // Avoid taking the middle two lanes of adjacent 16-byte groups. These
+  // relative offsets do not imply a stronger access alignment.
+  if (SrcOffset % 16 || DstOffset % 16) {
+    ++NumCopyOffsetMismatch;
     return std::nullopt;
+  }
+  if (!hasOnlyAATags(*L0) || !hasOnlyAATags(*S0) || !hasOnlyAATags(*L1) ||
+      !hasOnlyAATags(S1)) {
+    ++NumCopyUnsupportedMetadata;
+    return std::nullopt;
+  }
+  if (!AA.isNoAlias(MemoryLocation::get(S0).getWithoutAATags(),
+                    MemoryLocation::get(L1).getWithoutAATags())) {
+    ++NumCopyMayAlias;
+    return std::nullopt;
+  }
   return CopyPair{L0, S0, L1, &S1};
 }
 
 bool CopyPair::shouldWiden(FixedVectorType *VT, const DataLayout &DL,
                            TargetTransformInfo &TTI) const {
-  if (!TTI.isTypeLegal(VT) || !TTI.isLegalToVectorizeLoad(L0) ||
-      !TTI.isLegalToVectorizeLoad(L1) || !TTI.isLegalToVectorizeStore(S0) ||
-      !TTI.isLegalToVectorizeStore(S1))
+  if (!TTI.isTypeLegal(VT)) {
+    ++NumCopyIllegalType;
     return false;
+  }
+  if (!TTI.isLegalToVectorizeLoad(L0) || !TTI.isLegalToVectorizeLoad(L1) ||
+      !TTI.isLegalToVectorizeStore(S0) || !TTI.isLegalToVectorizeStore(S1)) {
+    ++NumCopyIllegalAccess;
+    return false;
+  }
 
   unsigned Bytes = DL.getTypeStoreSize(VT).getFixedValue();
   auto IsFast = [&](Instruction *I) {
@@ -1776,12 +1810,17 @@ bool CopyPair::shouldWiden(FixedVectorType *VT, const DataLayout &DL,
                                               &Fast) &&
            Fast;
   };
-  if (!IsFast(L0) || !IsFast(S0) ||
-      !TTI.isLegalToVectorizeLoadChain(Bytes, L0->getAlign(),
+  if (!IsFast(L0) || !IsFast(S0)) {
+    ++NumCopySlowAccess;
+    return false;
+  }
+  if (!TTI.isLegalToVectorizeLoadChain(Bytes, L0->getAlign(),
                                        L0->getPointerAddressSpace()) ||
       !TTI.isLegalToVectorizeStoreChain(Bytes, S0->getAlign(),
-                                        S0->getPointerAddressSpace()))
+                                        S0->getPointerAddressSpace())) {
+    ++NumCopyIllegalAccess;
     return false;
+  }
 
   // A single-use copy needs no inserts or extracts.
   auto Cost = [&](Instruction *I, Type *Ty) {
@@ -1793,7 +1832,15 @@ bool CopyPair::shouldWiden(FixedVectorType *VT, const DataLayout &DL,
   InstructionCost Scalar =
       Cost(L0, Ty) + Cost(S0, Ty) + Cost(L1, Ty) + Cost(S1, Ty);
   InstructionCost Vector = Cost(L0, VT) + Cost(S0, VT);
-  return Scalar.isValid() && Vector.isValid() && Vector < Scalar;
+  if (!Scalar.isValid() || !Vector.isValid()) {
+    ++NumCopyInvalidCost;
+    return false;
+  }
+  if (Vector >= Scalar) {
+    ++NumCopyNoCostGain;
+    return false;
+  }
+  return true;
 }
 
 void CopyPair::apply(const DataLayout &DL, TargetTransformInfo &TTI) const {
@@ -1952,14 +1999,14 @@ static bool mergePartStores(SmallVectorImpl<PartStore> &Parts,
 }
 
 static bool foldConsecutiveStores(BasicBlock &BB, const DataLayout &DL,
-                                  TargetTransformInfo &TTI, AliasAnalysis &AA) {
+                                  TargetTransformInfo &TTI, AliasAnalysis &AA,
+                                  bool TryCopies) {
   // FIXME: Add big endian support.
   if (DL.isBigEndian())
     return false;
 
   BatchAAResults BatchAA(AA);
   SmallVector<CopyPair, 4> Copies;
-  const bool TryCopies = canCombineCopies(*BB.getParent());
   SmallVector<PartStore, 8> Parts;
   bool MadeChange = false;
   for (Instruction &I : make_early_inc_range(BB)) {
@@ -2861,6 +2908,7 @@ static bool foldUnusualPatterns(Function &F, DominatorTree &DT,
                                 TargetTransformInfo &TTI,
                                 TargetLibraryInfo &TLI, AliasAnalysis &AA,
                                 AssumptionCache &AC, bool &MadeCFGChange) {
+  const bool TryCopies = canCombineCopies(F);
   bool MadeChange = false;
   for (BasicBlock &BB : F) {
     // Ignore unreachable basic blocks.
@@ -2922,7 +2970,7 @@ static bool foldUnusualPatterns(Function &F, DominatorTree &DT,
     }
 
     // Do this separately to avoid redundantly scanning stores multiple times.
-    MadeChange |= foldConsecutiveStores(BB, DL, TTI, AA);
+    MadeChange |= foldConsecutiveStores(BB, DL, TTI, AA, TryCopies);
   }
 
   // We're done with transforms, so remove dead instructions.

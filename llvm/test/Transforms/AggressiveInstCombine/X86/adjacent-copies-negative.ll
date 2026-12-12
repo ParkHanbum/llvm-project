@@ -1,7 +1,15 @@
-; RUN: opt -S -passes=aggressive-instcombine -mtriple=x86_64 -mcpu=x86-64 -aic-load-store=off < %s -o %t.off
-; RUN: opt -S -passes=aggressive-instcombine -mtriple=x86_64 -mcpu=x86-64 -aic-load-store=copy < %s -o %t.copy
-; RUN: diff %t.off %t.copy
-;
+; RUN: opt -S -passes=verify -mtriple=x86_64 -mcpu=x86-64 < %s -o %t.before
+; RUN: opt -S -passes=aggressive-instcombine -mtriple=x86_64 -mcpu=x86-64 < %s -o %t.after
+; RUN: diff %t.before %t.after
+; RUN: %if asserts %{ opt -passes=aggressive-instcombine -mtriple=x86_64 -mcpu=x86-64 \
+; RUN:   -disable-output -stats -stats-json < %s 2>&1 | FileCheck %s --check-prefix=STATS %}
+
+; STATS-DAG: "aggressive-instcombine.NumCopyCandidates": 6{{(,|$)}}
+; STATS-DAG: "aggressive-instcombine.NumCopyMayAlias": 2{{(,|$)}}
+; STATS-DAG: "aggressive-instcombine.NumCopyNonAdjacent": 1{{(,|$)}}
+; STATS-DAG: "aggressive-instcombine.NumCopyOffsetMismatch": 2{{(,|$)}}
+; STATS-DAG: "aggressive-instcombine.NumCopyUnsupportedMetadata": 1{{(,|$)}}
+
 ; Neither widening nor scalar reordering is expected in these cases.
 
 target datalayout = "e-p:64:64-p1:64:64-p2:32:32-i64:64-ni:1"
