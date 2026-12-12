@@ -59,6 +59,17 @@ STATISTIC(NumMemSetsGuarded, "Number of memsets guarded for a zero length");
 STATISTIC(NumTableBasedLowBitsMask,
           "Number of low-bits mask table loads folded to (1 << i) - 1");
 
+STATISTIC(NumWideCopies, "Number of adjacent copies widened");
+STATISTIC(NumReorderedCopies, "Number of adjacent copies reordered");
+
+enum class LoadStoreMode { Off, Copy };
+static cl::opt<LoadStoreMode> CopyMode(
+    "aic-load-store", cl::Hidden, cl::init(LoadStoreMode::Off),
+    cl::desc("Combine adjacent copies in AggressiveInstCombine"),
+    cl::values(clEnumValN(LoadStoreMode::Off, "off", "Keep scalar copy order"),
+               clEnumValN(LoadStoreMode::Copy, "copy",
+                          "Widen or reorder adjacent copies")));
+
 static cl::opt<unsigned> MaxInstrsToScan(
     "aggressive-instcombine-max-scan-instrs", cl::init(64), cl::Hidden,
     cl::desc("Max number of instructions to scan for aggressive instcombine."));
@@ -1639,6 +1650,176 @@ static bool foldConsecutiveLoads(Instruction &I, const DataLayout &DL,
   return true;
 }
 
+namespace {
+
+struct CopyPair {
+  LoadInst *L0;
+  StoreInst *S0;
+  LoadInst *L1;
+  StoreInst *S1;
+
+  bool shouldWiden(FixedVectorType *VT, const DataLayout &DL,
+                   TargetTransformInfo &TTI) const;
+  void apply(const DataLayout &DL, TargetTransformInfo &TTI) const;
+};
+
+} // end anonymous namespace
+
+static bool canCombineCopies(const Function &F) {
+  return CopyMode == LoadStoreMode::Copy && !F.hasOptSize() &&
+         !F.hasFnAttribute(Attribute::NoImplicitFloat) &&
+         !F.hasFnAttribute(Attribute::Naked) &&
+         !F.hasFnAttribute(Attribute::SanitizeThread) &&
+         !F.hasFnAttribute(Attribute::SanitizeAddress) &&
+         !F.hasFnAttribute(Attribute::SanitizeMemory);
+}
+
+// The two lanes may have different AA tags. Drop them on the vector access
+// and leave accesses with other metadata (e.g. !nontemporal) alone.
+static bool hasOnlyAATags(const Instruction &I) {
+  if (!I.hasMetadataOtherThanDebugLoc())
+    return true;
+  SmallVector<std::pair<unsigned, MDNode *>, 4> MDs;
+  I.getAllMetadataOtherThanDebugLoc(MDs);
+  return llvm::all_of(MDs, [](const auto &MD) {
+    return MD.first == LLVMContext::MD_tbaa ||
+           MD.first == LLVMContext::MD_alias_scope ||
+           MD.first == LLVMContext::MD_noalias;
+  });
+}
+
+static bool areAdjacentCopyLanes(Value *P0, Value *P1, const DataLayout &DL) {
+  if (P0->getType() != P1->getType())
+    return false;
+  int64_t Offset0, Offset1;
+  Value *Base0 = GetPointerBaseWithConstantOffset(P0, Offset0, DL,
+                                                  /*AllowNonInbounds=*/false);
+  Value *Base1 = GetPointerBaseWithConstantOffset(P1, Offset1, DL,
+                                                  /*AllowNonInbounds=*/false);
+
+  // Avoid taking the middle two lanes of adjacent 16-byte groups. This is a
+  // relative offset heuristic, so it cannot increase the access alignment.
+  return Base0 == Base1 && Base0->getType() == P0->getType() &&
+         Offset0 % 16 == 0 && Offset1 == Offset0 + 8;
+}
+
+/// Match two direct copies in load, store, load, store order. By requiring
+/// consecutive memory operations, the only dependence we need to disprove
+/// is the one between the first store and the second load.
+static std::optional<CopyPair> matchCopyPair(StoreInst &S1,
+                                             const DataLayout &DL,
+                                             BatchAAResults &AA,
+                                             unsigned MaxDistance) {
+  auto *L1 = dyn_cast<LoadInst>(S1.getValueOperand());
+  if (!L1 || !L1->hasOneUse() || !L1->isSimple() || !S1.isSimple())
+    return std::nullopt;
+  Type *Ty = L1->getType();
+  if (!Ty->isIntegerTy(64) &&
+      !(Ty->isPointerTy() && DL.getTypeSizeInBits(Ty) == 64 &&
+        !DL.isNonIntegralPointerType(Ty)))
+    return std::nullopt;
+
+  auto It = S1.getIterator();
+  auto Begin = S1.getParent()->begin();
+  auto PreviousAccess = [&]() -> Instruction * {
+    while (It != Begin && MaxDistance) {
+      --MaxDistance;
+      Instruction &I = *--It;
+      if (isa<CallBase>(I) || I.isAtomic() ||
+          !isGuaranteedToTransferExecutionToSuccessor(&I))
+        return nullptr;
+      if (I.mayReadOrWriteMemory())
+        return &I;
+    }
+    return nullptr;
+  };
+
+  if (PreviousAccess() != L1)
+    return std::nullopt;
+  auto *S0 = dyn_cast_or_null<StoreInst>(PreviousAccess());
+  if (!S0 || !S0->isSimple())
+    return std::nullopt;
+  auto *L0 = dyn_cast<LoadInst>(S0->getValueOperand());
+  if (!L0 || L0->getType() != Ty || !L0->hasOneUse() || !L0->isSimple() ||
+      PreviousAccess() != L0)
+    return std::nullopt;
+
+  if (!areAdjacentCopyLanes(L0->getPointerOperand(), L1->getPointerOperand(),
+                            DL) ||
+      !areAdjacentCopyLanes(S0->getPointerOperand(), S1.getPointerOperand(),
+                            DL) ||
+      !hasOnlyAATags(*L0) || !hasOnlyAATags(*S0) || !hasOnlyAATags(*L1) ||
+      !hasOnlyAATags(S1))
+    return std::nullopt;
+
+  if (!AA.isNoAlias(MemoryLocation::get(S0).getWithoutAATags(),
+                    MemoryLocation::get(L1).getWithoutAATags()))
+    return std::nullopt;
+  return CopyPair{L0, S0, L1, &S1};
+}
+
+bool CopyPair::shouldWiden(FixedVectorType *VT, const DataLayout &DL,
+                           TargetTransformInfo &TTI) const {
+  if (!TTI.isTypeLegal(VT) || !TTI.isLegalToVectorizeLoad(L0) ||
+      !TTI.isLegalToVectorizeLoad(L1) || !TTI.isLegalToVectorizeStore(S0) ||
+      !TTI.isLegalToVectorizeStore(S1))
+    return false;
+
+  unsigned Bytes = DL.getTypeStoreSize(VT).getFixedValue();
+  auto IsFast = [&](Instruction *I) {
+    Align A = getLoadStoreAlignment(I);
+    if (A >= DL.getABITypeAlign(VT))
+      return true;
+    unsigned Fast = 0;
+    return TTI.allowsMisalignedMemoryAccesses(VT->getContext(), Bytes * 8,
+                                              getLoadStoreAddressSpace(I), A,
+                                              &Fast) &&
+           Fast;
+  };
+  if (!IsFast(L0) || !IsFast(S0) ||
+      !TTI.isLegalToVectorizeLoadChain(Bytes, L0->getAlign(),
+                                       L0->getPointerAddressSpace()) ||
+      !TTI.isLegalToVectorizeStoreChain(Bytes, S0->getAlign(),
+                                        S0->getPointerAddressSpace()))
+    return false;
+
+  // A single-use copy needs no inserts or extracts.
+  auto Cost = [&](Instruction *I, Type *Ty) {
+    return TTI.getMemoryOpCost(I->getOpcode(), Ty, getLoadStoreAlignment(I),
+                               getLoadStoreAddressSpace(I),
+                               TTI::TCK_RecipThroughput);
+  };
+  Type *Ty = L0->getType();
+  InstructionCost Scalar =
+      Cost(L0, Ty) + Cost(S0, Ty) + Cost(L1, Ty) + Cost(S1, Ty);
+  InstructionCost Vector = Cost(L0, VT) + Cost(S0, VT);
+  return Scalar.isValid() && Vector.isValid() && Vector < Scalar;
+}
+
+void CopyPair::apply(const DataLayout &DL, TargetTransformInfo &TTI) const {
+  auto *VT = FixedVectorType::get(L0->getType(), 2);
+  if (!shouldWiden(VT, DL, TTI)) {
+    // Group the loads and stores for the backend without introducing a vector.
+    S0->moveAfter(L1);
+    ++NumReorderedCopies;
+    return;
+  }
+
+  IRBuilder<> B(L0);
+  B.SetCurrentDebugLocation(
+      DebugLoc::getMergedLocation(L0->getDebugLoc(), L1->getDebugLoc()));
+  Value *V = B.CreateAlignedLoad(VT, L0->getPointerOperand(), L0->getAlign());
+  B.SetInsertPoint(S1);
+  B.SetCurrentDebugLocation(
+      DebugLoc::getMergedLocation(S0->getDebugLoc(), S1->getDebugLoc()));
+  B.CreateAlignedStore(V, S0->getPointerOperand(), S0->getAlign());
+  S0->eraseFromParent();
+  S1->eraseFromParent();
+  L0->eraseFromParent();
+  L1->eraseFromParent();
+  ++NumWideCopies;
+}
+
 /// ValWidth bits starting at ValOffset of Val stored at PtrBase+PtrOffset.
 struct PartStore {
   Value *PtrBase;
@@ -1777,9 +1958,18 @@ static bool foldConsecutiveStores(BasicBlock &BB, const DataLayout &DL,
     return false;
 
   BatchAAResults BatchAA(AA);
+  SmallVector<CopyPair, 4> Copies;
+  const bool TryCopies = canCombineCopies(*BB.getParent());
   SmallVector<PartStore, 8> Parts;
   bool MadeChange = false;
   for (Instruction &I : make_early_inc_range(BB)) {
+    // A copy stores a load directly, so it cannot be a part store.
+    if (TryCopies && isa<StoreInst>(I)) {
+      if (auto Pair =
+              matchCopyPair(cast<StoreInst>(I), DL, BatchAA, MaxInstrsToScan))
+        Copies.push_back(*Pair);
+    }
+
     if (std::optional<PartStore> Part = matchPartStore(I, DL)) {
       if (Parts.empty() || Part->isCompatibleWith(Parts[0])) {
         Parts.push_back(std::move(*Part));
@@ -1806,7 +1996,12 @@ static bool foldConsecutiveStores(BasicBlock &BB, const DataLayout &DL,
   }
 
   MadeChange |= mergePartStores(Parts, DL, TTI);
-  return MadeChange;
+
+  // The second lane of a pair cannot start another pair. Defer changes
+  // until after the scan so no AA queries see reordered memory operations.
+  for (const CopyPair &Pair : Copies)
+    Pair.apply(DL, TTI);
+  return MadeChange || !Copies.empty();
 }
 
 /// Combine away instructions providing they are still equivalent when compared
