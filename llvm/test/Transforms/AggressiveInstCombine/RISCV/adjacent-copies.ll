@@ -6,11 +6,13 @@
 ; RUN:   -disable-output -stats -stats-json < %s 2>&1 | FileCheck %s --check-prefix=RVV %}
 
 ; SCALAR-DAG: "aggressive-instcombine.NumCopyCandidates": 2{{(,|$)}}
-; SCALAR-DAG: "aggressive-instcombine.NumCopyIllegalType": 2{{(,|$)}}
+; SCALAR-DAG: "aggressive-instcombine.NumCopyIllegalType": 1{{(,|$)}}
+; SCALAR-DAG: "aggressive-instcombine.NumReorderedPointerCopies": 1{{(,|$)}}
 ; SCALAR-DAG: "aggressive-instcombine.NumReorderedCopies": 2{{(,|$)}}
 
 ; RVV-DAG: "aggressive-instcombine.NumCopyCandidates": 2{{(,|$)}}
-; RVV-DAG: "aggressive-instcombine.NumCopySlowAccess": 2{{(,|$)}}
+; RVV-DAG: "aggressive-instcombine.NumCopySlowAccess": 1{{(,|$)}}
+; RVV-DAG: "aggressive-instcombine.NumReorderedPointerCopies": 1{{(,|$)}}
 ; RVV-DAG: "aggressive-instcombine.NumReorderedCopies": 2{{(,|$)}}
 
 ; Without V, keep the accesses scalar and group the two loads.

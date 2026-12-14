@@ -75,6 +75,8 @@ STATISTIC(NumWideCopies, "Number of adjacent copies widened");
 STATISTIC(NumReorderedCopies, "Number of adjacent copies reordered");
 
 // Each reordered pair has exactly one reason for keeping the scalar accesses.
+STATISTIC(NumReorderedPointerCopies,
+          "Number of pointer copy pairs kept scalar for later optimization");
 STATISTIC(NumCopyIllegalType,
           "Number of copies reordered due to an illegal vector type");
 STATISTIC(NumCopyIllegalAccess,
@@ -1675,8 +1677,8 @@ struct CopyPair {
   LoadInst *L1;
   StoreInst *S1;
 
-  bool shouldWiden(FixedVectorType *VT, const DataLayout &DL,
-                   TargetTransformInfo &TTI) const;
+  FixedVectorType *getWidenedType(const DataLayout &DL,
+                                  TargetTransformInfo &TTI) const;
   void apply(const DataLayout &DL, TargetTransformInfo &TTI) const;
 };
 
@@ -1724,8 +1726,10 @@ static std::optional<CopyPair> matchCopyPair(StoreInst &S1,
                                              const DataLayout &DL,
                                              BatchAAResults &AA,
                                              unsigned MaxDistance) {
+  if (!S1.isSimple())
+    return std::nullopt;
   auto *L1 = dyn_cast<LoadInst>(S1.getValueOperand());
-  if (!L1 || !L1->hasOneUse() || !L1->isSimple() || !S1.isSimple())
+  if (!L1 || !L1->isSimple() || !L1->hasOneUse())
     return std::nullopt;
   Type *Ty = L1->getType();
   if (!Ty->isIntegerTy(64) &&
@@ -1754,7 +1758,7 @@ static std::optional<CopyPair> matchCopyPair(StoreInst &S1,
   if (!S0 || !S0->isSimple())
     return std::nullopt;
   auto *L0 = dyn_cast<LoadInst>(S0->getValueOperand());
-  if (!L0 || L0->getType() != Ty || !L0->hasOneUse() || !L0->isSimple() ||
+  if (!L0 || !L0->isSimple() || L0->getType() != Ty || !L0->hasOneUse() ||
       PreviousAccess() != L0)
     return std::nullopt;
 
@@ -1787,16 +1791,26 @@ static std::optional<CopyPair> matchCopyPair(StoreInst &S1,
   return CopyPair{L0, S0, L1, &S1};
 }
 
-bool CopyPair::shouldWiden(FixedVectorType *VT, const DataLayout &DL,
-                           TargetTransformInfo &TTI) const {
+FixedVectorType *CopyPair::getWidenedType(const DataLayout &DL,
+                                          TargetTransformInfo &TTI) const {
+  // Inlining can expose constant function pointers in individual slots.
+  // Keep them scalar so that forwarding can resolve indirect calls before
+  // SLP considers the remaining copies.
+  Type *Ty = L0->getType();
+  if (Ty->isPointerTy()) {
+    ++NumReorderedPointerCopies;
+    return nullptr;
+  }
+
+  auto *VT = FixedVectorType::get(Ty, 2);
   if (!TTI.isTypeLegal(VT)) {
     ++NumCopyIllegalType;
-    return false;
+    return nullptr;
   }
   if (!TTI.isLegalToVectorizeLoad(L0) || !TTI.isLegalToVectorizeLoad(L1) ||
       !TTI.isLegalToVectorizeStore(S0) || !TTI.isLegalToVectorizeStore(S1)) {
     ++NumCopyIllegalAccess;
-    return false;
+    return nullptr;
   }
 
   unsigned Bytes = DL.getTypeStoreSize(VT).getFixedValue();
@@ -1812,41 +1826,40 @@ bool CopyPair::shouldWiden(FixedVectorType *VT, const DataLayout &DL,
   };
   if (!IsFast(L0) || !IsFast(S0)) {
     ++NumCopySlowAccess;
-    return false;
+    return nullptr;
   }
   if (!TTI.isLegalToVectorizeLoadChain(Bytes, L0->getAlign(),
                                        L0->getPointerAddressSpace()) ||
       !TTI.isLegalToVectorizeStoreChain(Bytes, S0->getAlign(),
                                         S0->getPointerAddressSpace())) {
     ++NumCopyIllegalAccess;
-    return false;
+    return nullptr;
   }
 
-  // A single-use copy needs no inserts or extracts.
+  // Neither load needs an extract at the point of the fold.
   auto Cost = [&](Instruction *I, Type *Ty) {
     return TTI.getMemoryOpCost(I->getOpcode(), Ty, getLoadStoreAlignment(I),
                                getLoadStoreAddressSpace(I),
                                TTI::TCK_RecipThroughput);
   };
-  Type *Ty = L0->getType();
   InstructionCost Scalar =
       Cost(L0, Ty) + Cost(S0, Ty) + Cost(L1, Ty) + Cost(S1, Ty);
   InstructionCost Vector = Cost(L0, VT) + Cost(S0, VT);
   if (!Scalar.isValid() || !Vector.isValid()) {
     ++NumCopyInvalidCost;
-    return false;
+    return nullptr;
   }
   if (Vector >= Scalar) {
     ++NumCopyNoCostGain;
-    return false;
+    return nullptr;
   }
-  return true;
+  return VT;
 }
 
 void CopyPair::apply(const DataLayout &DL, TargetTransformInfo &TTI) const {
-  auto *VT = FixedVectorType::get(L0->getType(), 2);
-  if (!shouldWiden(VT, DL, TTI)) {
-    // Group the loads and stores for the backend without introducing a vector.
+  auto *VT = getWidenedType(DL, TTI);
+  if (!VT) {
+    // Group the scalar loads and stores for later vectorization or codegen.
     S0->moveAfter(L1);
     ++NumReorderedCopies;
     return;

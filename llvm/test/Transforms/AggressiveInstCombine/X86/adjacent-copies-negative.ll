@@ -121,6 +121,16 @@ define void @volatile_store(ptr noalias %dst, ptr %src) {
   ret void
 }
 
+define void @atomic_pointer_store(ptr noalias %dst, ptr %src) {
+  %s1 = getelementptr inbounds ptr, ptr %src, i64 1
+  %d1 = getelementptr inbounds ptr, ptr %dst, i64 1
+  %a = load ptr, ptr %src, align 8
+  store ptr %a, ptr %dst, align 8
+  %b = load ptr, ptr %s1, align 8
+  store atomic ptr %b, ptr %d1 unordered, align 8
+  ret void
+}
+
 define void @atomic_load(ptr noalias %dst, ptr %src) {
   %s1 = getelementptr inbounds i8, ptr %src, i64 8
   %d1 = getelementptr inbounds i8, ptr %dst, i64 8
