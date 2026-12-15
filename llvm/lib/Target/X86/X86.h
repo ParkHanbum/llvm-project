@@ -151,6 +151,16 @@ public:
 
 FunctionPass *createX86FixupVectorConstantsLegacyPass();
 
+/// Split constant vector stores that are cheaper as scalar stores.
+class X86SplitConstantStoresPass
+    : public OptionalPassInfoMixin<X86SplitConstantStoresPass> {
+public:
+  PreservedAnalyses run(MachineFunction &MF,
+                        MachineFunctionAnalysisManager &MFAM);
+};
+
+FunctionPass *createX86SplitConstantStoresLegacyPass();
+
 /// Return a pass that removes redundant LEA instructions and redundant address
 /// recalculations.
 class X86OptimizeLEAsPass : public OptionalPassInfoMixin<X86OptimizeLEAsPass> {
@@ -538,6 +548,7 @@ void initializeX86ArgumentStackSlotLegacyPass(PassRegistry &);
 void initializeX86AsmPrinterPass(PassRegistry &);
 void initializeX86FixupInstTuningLegacyPass(PassRegistry &);
 void initializeX86FixupVectorConstantsLegacyPass(PassRegistry &);
+void initializeX86SplitConstantStoresLegacyPass(PassRegistry &);
 void initializeWinEHStateLegacyPass(PassRegistry &);
 void initializeX86AvoidSFBLegacyPass(PassRegistry &);
 void initializeX86AvoidTrailingCallLegacyPassPass(PassRegistry &);

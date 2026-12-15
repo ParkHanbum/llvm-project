@@ -121,6 +121,9 @@ int getFirstAddrOperandIdx(const MachineInstr &MI);
 /// Find any constant pool entry associated with a specific instruction operand.
 const Constant *getConstantFromPool(const MachineInstr &MI, unsigned OpNo);
 
+/// Check for a full-width vector load and the corresponding store.
+bool isVectorLoadStorePair(unsigned LdOpcode, unsigned StOpcode);
+
 /// Return true if ISel folds non-RIP-relative loads into NDD CMOVs so that
 /// X86CmovConversion converts them to branches. The pass then unfolds the load
 /// of each CMOV it keeps.

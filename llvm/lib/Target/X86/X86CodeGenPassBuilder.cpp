@@ -183,6 +183,7 @@ void X86CodeGenPassBuilder::addMachineSSAOptimization(PassManagerWrapper &PMW) {
 
 void X86CodeGenPassBuilder::addILPOpts(PassManagerWrapper &PMW) {
   addMachineFunctionPass(EarlyIfConverterPass(), PMW);
+  addMachineFunctionPass(X86SplitConstantStoresPass(), PMW);
   if (getTM().getCLOpts().machine_combiner)
     addMachineFunctionPass(MachineCombinerPass(), PMW);
   addMachineFunctionPass(X86CmovConversionPass(), PMW);

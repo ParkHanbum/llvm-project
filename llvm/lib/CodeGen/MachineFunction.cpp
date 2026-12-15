@@ -1678,6 +1678,32 @@ unsigned MachineConstantPool::getConstantPoolIndex(MachineConstantPoolValue *V,
   return Constants.size()-1;
 }
 
+void MachineConstantPool::removeUnusedConstants(MachineFunction &MF) {
+  assert(this == MF.getConstantPool() && "Mismatched constant pool");
+  SmallVector<unsigned> Remap(Constants.size());
+  SmallVector<MachineOperand *> Uses;
+  for (MachineBasicBlock &MBB : MF)
+    for (MachineInstr &MI : MBB.instrs())
+      for (MachineOperand &MO : MI.operands())
+        if (MO.isCPI()) {
+          Remap[MO.getIndex()] = 1;
+          Uses.push_back(&MO);
+        }
+
+  unsigned Next = 0;
+  PoolAlignment = Align(1);
+  for (unsigned I = 0; I != Constants.size(); ++I) {
+    if (!Remap[I] && !Constants[I].isMachineConstantPoolEntry())
+      continue;
+    PoolAlignment = std::max(PoolAlignment, Constants[I].getAlign());
+    Remap[I] = Next;
+    Constants[Next++] = Constants[I];
+  }
+  Constants.erase(Constants.begin() + Next, Constants.end());
+  for (MachineOperand *MO : Uses)
+    MO->setIndex(Remap[MO->getIndex()]);
+}
+
 void MachineConstantPool::print(raw_ostream &OS) const {
   if (Constants.empty()) return;
 

@@ -1,0 +1,157 @@
+# RUN: llc -mtriple=x86_64-unknown-linux-gnu -mcpu=x86-64 -verify-machineinstrs -run-pass=x86-split-constant-stores %s -o - | FileCheck %s
+# RUN: llc -mtriple=x86_64-unknown-linux-gnu -mcpu=x86-64 -verify-machineinstrs -passes=x86-split-constant-stores %s -o - | FileCheck %s
+
+# The pool entry can have a different element type from the original store.
+# Check the displacement, address kill, alignment and removal of the pool entry.
+# CHECK-LABEL: name: split
+# CHECK: constants: {{ *}}[]
+# CHECK: MOV64mi32 $rdi, 1, $noreg, 16, $noreg, 1 :: (store (s64), align 16)
+# CHECK-NEXT: MOV64mi32 killed $rdi, 1, $noreg, 24, $noreg, -1 :: (store (s64) into unknown-address + 8)
+# CHECK-NEXT: RET
+---
+name:            split
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<4 x i32> <i32 1, i32 0, i32 -1, i32 -1>'
+    alignment: 16
+body: |
+  bb.0:
+    liveins: $rdi
+    %1:vr128 = MOVAPSrm $rip, 1, $noreg, %const.0, $noreg :: (load (s128) from constant-pool)
+    MOVAPSmr killed $rdi, 1, $noreg, 16, $noreg, %1 :: (store (s128))
+    RET 0
+...
+
+# CHECK-LABEL: name: reuse
+# CHECK: %1:gr64 = MOV64ri 1311768467463790320
+# CHECK-NEXT: $rax = COPY %1
+# CHECK-NEXT: MOV64mr %0, 1, $noreg, 0, $noreg, %1
+# CHECK-NEXT: MOV64mi32 %0, 1, $noreg, 8, $noreg, 1
+---
+name:            reuse
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<2 x i64> <i64 1311768467463790320, i64 1>'
+    alignment: 16
+body: |
+  bb.0:
+    liveins: $rdi
+    %0:gr64 = COPY $rdi
+    %1:gr64 = MOV64ri 1311768467463790320
+    $rax = COPY %1
+    %2:vr128 = MOVAPSrm $rip, 1, $noreg, %const.0, $noreg :: (load (s128) from constant-pool)
+    MOVUPSmr %0, 1, $noreg, 0, $noreg, %2 :: (store (s128), align 8)
+    RET 0, $rax
+...
+
+# CHECK-LABEL: name: shared_load
+# CHECK: %1:vr128 = MOVAPSrm
+# CHECK-NEXT: MOVUPSmr %0, 1, $noreg, 0, $noreg, %1
+# CHECK-NEXT: MOVUPSmr %0, 1, $noreg, 16, $noreg, %1
+---
+name:            shared_load
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<2 x i64> <i64 0, i64 1>'
+    alignment: 16
+body: |
+  bb.0:
+    liveins: $rdi
+    %0:gr64 = COPY $rdi
+    %1:vr128 = MOVAPSrm $rip, 1, $noreg, %const.0, $noreg :: (load (s128) from constant-pool)
+    MOVUPSmr %0, 1, $noreg, 0, $noreg, %1 :: (store (s128), align 8)
+    MOVUPSmr %0, 1, $noreg, 16, $noreg, %1 :: (store (s128), align 8)
+    RET 0
+...
+
+# CHECK-LABEL: name: displacement_overflow
+# CHECK: MOVAPSrm
+# CHECK-NEXT: MOVUPSmr %0, 1, $noreg, 2147483640
+---
+name:            displacement_overflow
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<2 x i64> <i64 0, i64 1>'
+    alignment: 16
+body: |
+  bb.0:
+    liveins: $rdi
+    %0:gr64 = COPY $rdi
+    %1:vr128 = MOVAPSrm $rip, 1, $noreg, %const.0, $noreg :: (load (s128) from constant-pool)
+    MOVUPSmr %0, 1, $noreg, 2147483640, $noreg, %1 :: (store (s128), align 8)
+    RET 0
+...
+
+# CHECK-LABEL: name: atomic_store
+# CHECK: MOVAPSrm
+# CHECK-NEXT: MOVAPSmr {{.*}} :: (store unordered (s128))
+---
+name:            atomic_store
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<2 x i64> <i64 0, i64 1>'
+    alignment: 16
+body: |
+  bb.0:
+    liveins: $rdi
+    %0:gr64 = COPY $rdi
+    %1:vr128 = MOVAPSrm $rip, 1, $noreg, %const.0, $noreg :: (load (s128) from constant-pool)
+    MOVAPSmr %0, 1, $noreg, 0, $noreg, %1 :: (store unordered (s128))
+    RET 0
+...
+
+# CHECK-LABEL: name: keep_live_pool_entry
+# CHECK: constants:
+# CHECK-NEXT: - id: 0
+# CHECK-NEXT: value: '<2 x i64> <i64 2, i64 3>'
+# CHECK-NOT: id:
+# CHECK: MOV64mi32 %0, 1, $noreg, 0, $noreg, 0
+# CHECK-NEXT: MOV64mi32 %0, 1, $noreg, 8, $noreg, 1
+# CHECK-NEXT: %2:vr128 = MOVAPSrm $rip, 1, $noreg, %const.0, $noreg
+---
+name:            keep_live_pool_entry
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<2 x i64> <i64 0, i64 1>'
+    alignment: 16
+  - id: 1
+    value: '<2 x i64> <i64 2, i64 3>'
+    alignment: 16
+body: |
+  bb.0:
+    liveins: $rdi
+    %0:gr64 = COPY $rdi
+    %1:vr128 = MOVAPSrm $rip, 1, $noreg, %const.0, $noreg :: (load (s128) from constant-pool)
+    MOVUPSmr %0, 1, $noreg, 0, $noreg, %1 :: (store (s128), align 8)
+    %2:vr128 = MOVAPSrm $rip, 1, $noreg, %const.1, $noreg :: (load (s128) from constant-pool)
+    $xmm0 = COPY %2
+    RET 0, $xmm0
+...
+
+# CHECK-LABEL: name: address_critical
+# The two dependent address loads hide the pool load on a resource tie.
+# CHECK: MOVAPSrm
+# CHECK-NEXT: MOVUPSmr
+---
+name:            address_critical
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<2 x i64> <i64 0, i64 1>'
+    alignment: 16
+body: |
+  bb.0:
+    liveins: $rdi
+    %0:gr64 = COPY $rdi
+    %1:gr64 = MOV64rm %0, 1, $noreg, 0, $noreg :: (load (s64))
+    %2:gr64 = MOV64rm %1, 1, $noreg, 0, $noreg :: (load (s64))
+    %3:vr128 = MOVAPSrm $rip, 1, $noreg, %const.0, $noreg :: (load (s128) from constant-pool)
+    MOVUPSmr %2, 1, $noreg, 0, $noreg, %3 :: (store (s128), align 8)
+    RET 0
+...

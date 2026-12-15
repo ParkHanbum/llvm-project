@@ -27,6 +27,7 @@ class Constant;
 class DataLayout;
 class FoldingSetNodeID;
 class MachineConstantPool;
+class MachineFunction;
 class raw_ostream;
 class Type;
 
@@ -137,6 +138,10 @@ public:
   LLVM_ABI unsigned getConstantPoolIndex(const Constant *C, Align Alignment);
   LLVM_ABI unsigned getConstantPoolIndex(MachineConstantPoolValue *V,
                                          Align Alignment);
+
+  /// Drop unreferenced IR constants and renumber the remaining CPI operands.
+  /// Only use this when all pool references are explicit machine operands.
+  LLVM_ABI void removeUnusedConstants(MachineFunction &MF);
 
   /// isEmpty - Return true if this constant pool contains no constants.
   bool isEmpty() const { return Constants.empty(); }
