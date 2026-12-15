@@ -11,11 +11,11 @@ target triple = "x86_64-unknown-linux"
 define void @test(ptr nocapture %A, ptr nocapture %B, ptr nocapture %C, ptr nocapture %D, ptr nocapture %E) {
 
 ; CHECK: Calculating cost of runtime checks:
-; CHECK-NEXT:  0  for   {{.+}} = getelementptr i8, ptr %A, i64 128
-; CHECK-NEXT:  0  for   {{.+}} = getelementptr i8, ptr %B, i64 128
-; CHECK-NEXT:  0  for   {{.+}} = getelementptr i8, ptr %E, i64 128
-; CHECK-NEXT:  0  for   {{.+}} = getelementptr i8, ptr %C, i64 128
-; CHECK-NEXT:  0  for   {{.+}} = getelementptr i8, ptr %D, i64 128
+; CHECK-NEXT:  0  for   {{.+}} = getelementptr i8, ptr %A, i64 64
+; CHECK-NEXT:  0  for   {{.+}} = getelementptr i8, ptr %B, i64 64
+; CHECK-NEXT:  0  for   {{.+}} = getelementptr i8, ptr %E, i64 64
+; CHECK-NEXT:  0  for   {{.+}} = getelementptr i8, ptr %C, i64 64
+; CHECK-NEXT:  0  for   {{.+}} = getelementptr i8, ptr %D, i64 64
 ; CHECK-NEXT:  1  for   {{.+}} = icmp ult ptr
 ; CHECK-NEXT:  1  for   {{.+}} = icmp ult ptr
 ; CHECK-NEXT:  1  for   {{.+}} = and i1
@@ -53,7 +53,7 @@ define void @test(ptr nocapture %A, ptr nocapture %B, ptr nocapture %C, ptr noca
 ; CHECK-NEXT:  1  for   {{.+}} = or i1
 ; CHECK-NEXT: Total cost of runtime checks: 35
 
-; CHECK: LV: Vectorization is not beneficial: expected trip count < minimum profitable VF (16 < 24)
+; CHECK: LV: Vectorization is not beneficial: expected trip count < minimum profitable VF (8 < 15)
 ;
 ; CHECK-LABEL: @test(
 ; CHECK-NEXT: entry:
@@ -90,7 +90,7 @@ for.body:
   %gep.E = getelementptr inbounds double, ptr %E, i64 %iv
   store double %mul.3, ptr %gep.E, align 4
   %iv.next = add i64 %iv, 1
-  %exitcond = icmp eq i64 %iv.next, 16
+  %exitcond = icmp eq i64 %iv.next, 8
   br i1 %exitcond, label %for.end, label %for.body
 
 for.end:

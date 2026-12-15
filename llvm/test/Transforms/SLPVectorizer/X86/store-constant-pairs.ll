@@ -5,20 +5,31 @@
 ; RUN: opt < %s -passes=slp-vectorizer -mtriple=x86_64-- -mcpu=znver4 \
 ; RUN:   -pass-remarks-output=- -disable-output | FileCheck %s --check-prefix=YAML
 
-; At the default threshold, a pair breaks even. Only the four-store
-; bundle produces a successful vectorization remark on these targets.
-; YAML-NOT:   Function: store_i64_
+; The reported cost is vector cost minus scalar cost. Use the default
+; threshold and check the same throughput savings on both sides of the
+; signed immediate boundary.
+; YAML-LABEL: Function: store_i64_pair
+; YAML:       Cost: '-1'
+; YAML-LABEL: Function: store_i64_small_pair
+; YAML:       Cost: '-1'
+; YAML-LABEL: Function: store_i64_triple
+; YAML:       Cost: '-1'
+; YAML-LABEL: Function: store_i64_signed_limits
+; YAML:       Cost: '-1'
+; YAML-LABEL: Function: store_i64_above_limit
+; YAML:       Cost: '-1'
+; YAML-LABEL: Function: store_i64_below_limit
+; YAML:       Cost: '-1'
+; YAML-LABEL: Function: store_i64_splat
+; YAML:       Cost: '-1'
 ; YAML-LABEL: Function: store_i64_four
-; YAML:       Cost: '-2'
-; YAML-NOT:   Function: store_i64_
+; YAML:       Cost: '-3'
 
 ; Neither constant fits the sign-extended immediate of a scalar i64 store.
 define void @store_i64_pair(ptr %p) {
 ; CHECK-LABEL: define void @store_i64_pair(
 ; CHECK-SAME: ptr [[P:%.*]]) #[[ATTR0:[0-9]+]] {
-; CHECK-NEXT:    [[Q:%.*]] = getelementptr inbounds i64, ptr [[P]], i64 1
-; CHECK-NEXT:    store i64 4294967297, ptr [[P]], align 8
-; CHECK-NEXT:    store i64 12884901889, ptr [[Q]], align 8
+; CHECK-NEXT:    store <2 x i64> <i64 4294967297, i64 12884901889>, ptr [[P]], align 8
 ; CHECK-NEXT:    ret void
 ;
   %q = getelementptr inbounds i64, ptr %p, i64 1
@@ -30,9 +41,7 @@ define void @store_i64_pair(ptr %p) {
 define void @store_i64_small_pair(ptr %p) {
 ; CHECK-LABEL: define void @store_i64_small_pair(
 ; CHECK-SAME: ptr [[P:%.*]]) #[[ATTR0]] {
-; CHECK-NEXT:    store i64 0, ptr [[P]], align 8
-; CHECK-NEXT:    [[P1:%.*]] = getelementptr inbounds i64, ptr [[P]], i64 1
-; CHECK-NEXT:    store i64 1, ptr [[P1]], align 8
+; CHECK-NEXT:    store <2 x i64> <i64 0, i64 1>, ptr [[P]], align 8
 ; CHECK-NEXT:    ret void
 ;
   store i64 0, ptr %p, align 8
@@ -45,9 +54,7 @@ define void @store_i64_small_pair(ptr %p) {
 define void @store_i64_triple(ptr %p) {
 ; CHECK-LABEL: define void @store_i64_triple(
 ; CHECK-SAME: ptr [[P:%.*]]) #[[ATTR0]] {
-; CHECK-NEXT:    store i64 0, ptr [[P]], align 8
-; CHECK-NEXT:    [[P1:%.*]] = getelementptr inbounds i64, ptr [[P]], i64 1
-; CHECK-NEXT:    store i64 1, ptr [[P1]], align 8
+; CHECK-NEXT:    store <2 x i64> <i64 0, i64 1>, ptr [[P]], align 8
 ; CHECK-NEXT:    [[P2:%.*]] = getelementptr inbounds i64, ptr [[P]], i64 2
 ; CHECK-NEXT:    store i64 253, ptr [[P2]], align 8
 ; CHECK-NEXT:    ret void
@@ -64,9 +71,7 @@ define void @store_i64_triple(ptr %p) {
 define void @store_i64_signed_limits(ptr %p) {
 ; CHECK-LABEL: define void @store_i64_signed_limits(
 ; CHECK-SAME: ptr [[P:%.*]]) #[[ATTR0]] {
-; CHECK-NEXT:    store i64 -2147483648, ptr [[P]], align 8
-; CHECK-NEXT:    [[P1:%.*]] = getelementptr inbounds i64, ptr [[P]], i64 1
-; CHECK-NEXT:    store i64 2147483647, ptr [[P1]], align 8
+; CHECK-NEXT:    store <2 x i64> <i64 -2147483648, i64 2147483647>, ptr [[P]], align 8
 ; CHECK-NEXT:    ret void
 ;
   store i64 -2147483648, ptr %p, align 8
@@ -79,9 +84,7 @@ define void @store_i64_signed_limits(ptr %p) {
 define void @store_i64_above_limit(ptr %p) {
 ; CHECK-LABEL: define void @store_i64_above_limit(
 ; CHECK-SAME: ptr [[P:%.*]]) #[[ATTR0]] {
-; CHECK-NEXT:    store i64 0, ptr [[P]], align 8
-; CHECK-NEXT:    [[P1:%.*]] = getelementptr inbounds i64, ptr [[P]], i64 1
-; CHECK-NEXT:    store i64 2147483648, ptr [[P1]], align 8
+; CHECK-NEXT:    store <2 x i64> <i64 0, i64 2147483648>, ptr [[P]], align 8
 ; CHECK-NEXT:    ret void
 ;
   store i64 0, ptr %p, align 8
@@ -93,9 +96,7 @@ define void @store_i64_above_limit(ptr %p) {
 define void @store_i64_below_limit(ptr %p) {
 ; CHECK-LABEL: define void @store_i64_below_limit(
 ; CHECK-SAME: ptr [[P:%.*]]) #[[ATTR0]] {
-; CHECK-NEXT:    store i64 -2147483649, ptr [[P]], align 8
-; CHECK-NEXT:    [[P1:%.*]] = getelementptr inbounds i64, ptr [[P]], i64 1
-; CHECK-NEXT:    store i64 1, ptr [[P1]], align 8
+; CHECK-NEXT:    store <2 x i64> <i64 -2147483649, i64 1>, ptr [[P]], align 8
 ; CHECK-NEXT:    ret void
 ;
   store i64 -2147483649, ptr %p, align 8
@@ -104,13 +105,11 @@ define void @store_i64_below_limit(ptr %p) {
   ret void
 }
 
-; Check a splat as well as pairs of distinct constants.
+; Keep the existing cost for splats.
 define void @store_i64_splat(ptr %p) {
 ; CHECK-LABEL: define void @store_i64_splat(
 ; CHECK-SAME: ptr [[P:%.*]]) #[[ATTR0]] {
-; CHECK-NEXT:    store i64 1, ptr [[P]], align 8
-; CHECK-NEXT:    [[P1:%.*]] = getelementptr inbounds i64, ptr [[P]], i64 1
-; CHECK-NEXT:    store i64 1, ptr [[P1]], align 8
+; CHECK-NEXT:    store <2 x i64> splat (i64 1), ptr [[P]], align 8
 ; CHECK-NEXT:    ret void
 ;
   store i64 1, ptr %p, align 8
@@ -119,17 +118,13 @@ define void @store_i64_splat(ptr %p) {
   ret void
 }
 
-; Check a wider bundle with the same low pair.
+; Keep considering wider stores when a pair is profitable.
 define void @store_i64_four(ptr %p) {
 ; CHECK-LABEL: define void @store_i64_four(
 ; CHECK-SAME: ptr [[P:%.*]]) #[[ATTR0]] {
-; CHECK-NEXT:    store i64 0, ptr [[P]], align 8
-; CHECK-NEXT:    [[P1:%.*]] = getelementptr inbounds i64, ptr [[P]], i64 1
-; CHECK-NEXT:    store i64 1, ptr [[P1]], align 8
+; CHECK-NEXT:    store <2 x i64> <i64 0, i64 1>, ptr [[P]], align 8
 ; CHECK-NEXT:    [[P2:%.*]] = getelementptr inbounds i64, ptr [[P]], i64 2
-; CHECK-NEXT:    store i64 2, ptr [[P2]], align 8
-; CHECK-NEXT:    [[P3:%.*]] = getelementptr inbounds i64, ptr [[P]], i64 3
-; CHECK-NEXT:    store i64 3, ptr [[P3]], align 8
+; CHECK-NEXT:    store <2 x i64> <i64 2, i64 3>, ptr [[P2]], align 8
 ; CHECK-NEXT:    ret void
 ;
   store i64 0, ptr %p, align 8

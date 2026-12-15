@@ -5927,8 +5927,11 @@ InstructionCost X86TTIImpl::getMemoryOpCost(unsigned Opcode, Type *Src,
 
   InstructionCost Cost = 0;
 
-  // Add a cost for constant load to vector.
-  if (Opcode == Instruction::Store && OpInfo.isConstant())
+  // For vectors at least one XMM register wide, assume constant pool loads
+  // can overlap independent stores. Smaller vectors may use scalar stores.
+  const unsigned XMMBits = 128;
+  if (Opcode == Instruction::Store && OpInfo.isConstant() &&
+      (!VTy || DL.getTypeSizeInBits(VTy) < XMMBits))
     Cost += getMemoryOpCost(Instruction::Load, Src, DL.getABITypeAlign(Src),
                             /*AddressSpace=*/0, CostKind, OpInfo);
 
@@ -5956,7 +5959,6 @@ InstructionCost X86TTIImpl::getMemoryOpCost(unsigned Opcode, Type *Src,
   const int MaxLegalOpSizeBytes = divideCeil(LT.second.getSizeInBits(), 8);
 
   // Note that even if we can store 64 bits of an XMM, we still operate on XMM.
-  const unsigned XMMBits = 128;
   if (XMMBits % EltTyBits != 0)
     // Vector size must be a multiple of the element size. I.e. no padding.
     return BaseT::getMemoryOpCost(Opcode, Src, Alignment, AddressSpace,

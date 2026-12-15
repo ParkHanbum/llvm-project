@@ -8,12 +8,12 @@ define void @store_constants(ptr %p, <2 x i64> %v) {
 ; AVX2-NEXT:  Cost Model: Found costs of 1 for: store i64 4294967297, ptr %p, align 8
 ; AVX2-NEXT:  Cost Model: Found costs of RThru:2 CodeSize:1 Lat:1 SizeLat:1 for: store <2 x i32> <i32 1, i32 2>, ptr %p, align 8
 ; AVX2-NEXT:  Cost Model: Found costs of 1 for: store <2 x i64> %v, ptr %p, align 8
-; AVX2-NEXT:  Cost Model: Found costs of RThru:2 CodeSize:1 Lat:1 SizeLat:1 for: store <2 x i64> <i64 0, i64 1>, ptr %p, align 8
-; AVX2-NEXT:  Cost Model: Found costs of RThru:2 CodeSize:1 Lat:1 SizeLat:1 for: store <2 x i64> <i64 4294967297, i64 12884901889>, ptr %p, align 8
-; AVX2-NEXT:  Cost Model: Found costs of RThru:2 CodeSize:1 Lat:1 SizeLat:1 for: store <4 x float> splat (float 1.500000e+00), ptr %p, align 8
-; AVX2-NEXT:  Cost Model: Found costs of RThru:2 CodeSize:1 Lat:1 SizeLat:1 for: store <4 x i64> <i64 1, i64 2, i64 3, i64 4>, ptr %p, align 8
-; AVX2-NEXT:  Cost Model: Found costs of RThru:4 CodeSize:1 Lat:1 SizeLat:1 for: store <8 x i64> <i64 1, i64 2, i64 3, i64 4, i64 5, i64 6, i64 7, i64 8>, ptr %p, align 8
-; AVX2-NEXT:  Cost Model: Found costs of RThru:3 CodeSize:1 Lat:1 SizeLat:1 for: store <8 x i64> splat (i64 4294967297), ptr %p, align 8
+; AVX2-NEXT:  Cost Model: Found costs of 1 for: store <2 x i64> <i64 0, i64 1>, ptr %p, align 8
+; AVX2-NEXT:  Cost Model: Found costs of 1 for: store <2 x i64> <i64 4294967297, i64 12884901889>, ptr %p, align 8
+; AVX2-NEXT:  Cost Model: Found costs of 1 for: store <4 x float> splat (float 1.500000e+00), ptr %p, align 8
+; AVX2-NEXT:  Cost Model: Found costs of 1 for: store <4 x i64> <i64 1, i64 2, i64 3, i64 4>, ptr %p, align 8
+; AVX2-NEXT:  Cost Model: Found costs of RThru:2 CodeSize:1 Lat:1 SizeLat:1 for: store <8 x i64> <i64 1, i64 2, i64 3, i64 4, i64 5, i64 6, i64 7, i64 8>, ptr %p, align 8
+; AVX2-NEXT:  Cost Model: Found costs of RThru:2 CodeSize:1 Lat:1 SizeLat:1 for: store <8 x i64> splat (i64 4294967297), ptr %p, align 8
 ; AVX2-NEXT:  Cost Model: Found costs of RThru:0 CodeSize:1 Lat:1 SizeLat:1 for: ret void
 ;
 ; AVX512-LABEL: 'store_constants'
@@ -21,12 +21,12 @@ define void @store_constants(ptr %p, <2 x i64> %v) {
 ; AVX512-NEXT:  Cost Model: Found costs of 1 for: store i64 4294967297, ptr %p, align 8
 ; AVX512-NEXT:  Cost Model: Found costs of RThru:2 CodeSize:1 Lat:1 SizeLat:1 for: store <2 x i32> <i32 1, i32 2>, ptr %p, align 8
 ; AVX512-NEXT:  Cost Model: Found costs of 1 for: store <2 x i64> %v, ptr %p, align 8
-; AVX512-NEXT:  Cost Model: Found costs of RThru:2 CodeSize:1 Lat:1 SizeLat:1 for: store <2 x i64> <i64 0, i64 1>, ptr %p, align 8
-; AVX512-NEXT:  Cost Model: Found costs of RThru:2 CodeSize:1 Lat:1 SizeLat:1 for: store <2 x i64> <i64 4294967297, i64 12884901889>, ptr %p, align 8
-; AVX512-NEXT:  Cost Model: Found costs of RThru:2 CodeSize:1 Lat:1 SizeLat:1 for: store <4 x float> splat (float 1.500000e+00), ptr %p, align 8
-; AVX512-NEXT:  Cost Model: Found costs of RThru:2 CodeSize:1 Lat:1 SizeLat:1 for: store <4 x i64> <i64 1, i64 2, i64 3, i64 4>, ptr %p, align 8
-; AVX512-NEXT:  Cost Model: Found costs of RThru:2 CodeSize:1 Lat:1 SizeLat:1 for: store <8 x i64> <i64 1, i64 2, i64 3, i64 4, i64 5, i64 6, i64 7, i64 8>, ptr %p, align 8
-; AVX512-NEXT:  Cost Model: Found costs of RThru:2 CodeSize:1 Lat:1 SizeLat:1 for: store <8 x i64> splat (i64 4294967297), ptr %p, align 8
+; AVX512-NEXT:  Cost Model: Found costs of 1 for: store <2 x i64> <i64 0, i64 1>, ptr %p, align 8
+; AVX512-NEXT:  Cost Model: Found costs of 1 for: store <2 x i64> <i64 4294967297, i64 12884901889>, ptr %p, align 8
+; AVX512-NEXT:  Cost Model: Found costs of 1 for: store <4 x float> splat (float 1.500000e+00), ptr %p, align 8
+; AVX512-NEXT:  Cost Model: Found costs of 1 for: store <4 x i64> <i64 1, i64 2, i64 3, i64 4>, ptr %p, align 8
+; AVX512-NEXT:  Cost Model: Found costs of 1 for: store <8 x i64> <i64 1, i64 2, i64 3, i64 4, i64 5, i64 6, i64 7, i64 8>, ptr %p, align 8
+; AVX512-NEXT:  Cost Model: Found costs of 1 for: store <8 x i64> splat (i64 4294967297), ptr %p, align 8
 ; AVX512-NEXT:  Cost Model: Found costs of RThru:0 CodeSize:1 Lat:1 SizeLat:1 for: ret void
 ;
   store double 3.250000e+00, ptr %p, align 8
