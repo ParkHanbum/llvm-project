@@ -61,7 +61,7 @@ STATISTIC(NumMemSetsGuarded, "Number of memsets guarded for a zero length");
 STATISTIC(NumTableBasedLowBitsMask,
           "Number of low-bits mask table loads folded to (1 << i) - 1");
 STATISTIC(NumStorePacks, "Number of adjacent integer store packs formed");
-STATISTIC(NumStoresPackedAway, "Net number of stores removed by packing");
+STATISTIC(NumStoresPackedAway, "Net number of writes removed by packing");
 
 static cl::opt<unsigned> MaxInstrsToScan(
     "aggressive-instcombine-max-scan-instrs", cl::init(64), cl::Hidden,
@@ -1824,7 +1824,7 @@ static bool foldConsecutiveStores(BasicBlock &BB, const DataLayout &DL,
 }
 
 namespace {
-/// Combine adjacent stores of integer constants in a single basic block.
+/// Combine adjacent constant integer stores and memsets in a basic block.
 /// Use a fresh packer per block to keep the alias cache local to it.
 class AdjacentStorePacker {
 public:
@@ -1836,14 +1836,20 @@ public:
   bool run(BasicBlock &BB);
 
 private:
-  /// A simple store of an integer constant and its byte offset from the base.
+  /// A constant write and its byte offset from the base. Keep a memset intact
+  /// until a pack consumes its entire destination range.
   struct StoreAtOffset {
-    StoreInst *Store;
+    Instruction *Store;
+    Value *Ptr;
     int64_t Offset;
+    unsigned Bytes;
+    Align Alignment;
 
-    unsigned sizeInBytes(const DataLayout &DL) const {
-      return DL.getTypeStoreSize(Store->getValueOperand()->getType())
-          .getFixedValue();
+    APInt getValue() const {
+      if (auto *SI = dyn_cast<StoreInst>(Store))
+        return cast<ConstantInt>(SI->getValueOperand())->getValue();
+      auto *Byte = cast<ConstantInt>(cast<MemSetInst>(Store)->getValue());
+      return APInt::getSplat(8 * Bytes, Byte->getValue());
     }
   };
 
@@ -1851,10 +1857,10 @@ private:
     // Parts are in address order. InsertBefore is last in program order.
     ArrayRef<StoreAtOffset> Parts;
     unsigned Bytes;
-    StoreInst *InsertBefore = nullptr;
+    Instruction *InsertBefore = nullptr;
 
     Align getAlignment() const {
-      return std::max(Parts.front().Store->getAlign(), Align(Bytes));
+      return std::max(Parts.front().Alignment, Align(Bytes));
     }
   };
 
@@ -1866,7 +1872,7 @@ private:
   std::optional<StorePack> extendStorePack(const StorePack &Pack,
                                            const StoreAtOffset &Part) const;
   InstructionCost getStorePackSavings(const StorePack &Pack) const;
-  StoreInst *getStorePackInsertionPoint(ArrayRef<StoreAtOffset> Parts);
+  Instruction *getStorePackInsertionPoint(ArrayRef<StoreAtOffset> Parts);
   void emitStorePack(const StorePack &Pack) const;
 
   const DataLayout &DL;
@@ -1877,19 +1883,19 @@ private:
 };
 } // namespace
 
-// Return the last store in program order if the others can sink to it.
-StoreInst *
+// Return the last write in program order if the others can sink to it.
+Instruction *
 AdjacentStorePacker::getStorePackInsertionPoint(ArrayRef<StoreAtOffset> Parts) {
-  auto Stores = llvm::map_range(Parts, &StoreAtOffset::Store);
   auto [First, Last] = std::minmax_element(
-      Stores.begin(), Stores.end(),
-      [](StoreInst *A, StoreInst *B) { return A->comesBefore(B); });
+      Parts.begin(), Parts.end(), [](const auto &A, const auto &B) {
+        return A.Store->comesBefore(B.Store);
+      });
 
   SmallVector<MemoryLocation, 4> Written;
-  Written.push_back(MemoryLocation::get(*First).getWithoutAATags());
+  Written.emplace_back(First->Ptr, First->Bytes);
   unsigned ScanLength = 0;
-  for (Instruction &I :
-       make_range(std::next((*First)->getIterator()), (*Last)->getIterator())) {
+  for (Instruction &I : make_range(std::next(First->Store->getIterator()),
+                                   Last->Store->getIterator())) {
     if (isa<DbgInfoIntrinsic>(I))
       continue;
     if (++ScanLength > MaxStorePackScan || I.isAtomic() || I.maySynchronize() ||
@@ -1900,19 +1906,20 @@ AdjacentStorePacker::getStorePackInsertionPoint(ArrayRef<StoreAtOffset> Parts) {
       continue;
     // Pack members cover disjoint bytes. Only intervening accesses outside
     // the pack need to be checked against the stores seen so far.
-    if (auto *SI = dyn_cast<StoreInst>(&I);
-        SI && llvm::is_contained(Stores, SI)) {
-      Written.push_back(MemoryLocation::get(SI).getWithoutAATags());
+    auto Member = llvm::find_if(
+        Parts, [&](const StoreAtOffset &Part) { return Part.Store == &I; });
+    if (Member != Parts.end()) {
+      Written.emplace_back(Member->Ptr, Member->Bytes);
       continue;
     }
     for (const MemoryLocation &Loc : Written)
       if (isModOrRefSet(BatchAA.getModRefInfo(&I, Loc)))
         return nullptr;
   }
-  return *Last;
+  return Last->Store;
 }
 
-// The packed value is a constant, so only the store costs contribute.
+// The packed value is a constant, so only the memory operations contribute.
 InstructionCost
 AdjacentStorePacker::getStorePackSavings(const StorePack &Pack) const {
   constexpr auto Kind = TTI::TCK_RecipThroughput;
@@ -1920,9 +1927,9 @@ AdjacentStorePacker::getStorePackSavings(const StorePack &Pack) const {
   for (const StoreAtOffset &Part : Pack.Parts)
     OldCost += TTI.getInstructionCost(Part.Store, Kind);
 
-  auto *Start = Pack.Parts.front().Store;
-  auto *Ty = IntegerType::get(Start->getContext(), 8 * Pack.Bytes);
-  unsigned AS = Start->getPointerAddressSpace();
+  Value *Ptr = Pack.Parts.front().Ptr;
+  auto *Ty = IntegerType::get(Ptr->getContext(), 8 * Pack.Bytes);
+  unsigned AS = Ptr->getType()->getPointerAddressSpace();
   return OldCost - TTI.getMemoryOpCost(Instruction::Store, Ty,
                                        Pack.getAlignment(), AS, Kind);
 }
@@ -1936,7 +1943,7 @@ AdjacentStorePacker::extendStorePack(const StorePack &Pack,
   if (uint64_t(Part.Offset) - uint64_t(StartOffset) != Pack.Bytes)
     return std::nullopt;
 
-  unsigned Bytes = Pack.Bytes + Part.sizeInBytes(DL);
+  unsigned Bytes = Pack.Bytes + Part.Bytes;
   if (!DL.fitsInLegalInteger(8 * Bytes))
     return std::nullopt;
 
@@ -1949,7 +1956,7 @@ std::optional<AdjacentStorePacker::StorePack>
 AdjacentStorePacker::findBestStorePack(ArrayRef<StoreAtOffset> Remaining) {
   auto Unexamined = Remaining;
   const StoreAtOffset &Start = Unexamined.consume_front();
-  StorePack Candidate{Start, Start.sizeInBytes(DL)};
+  StorePack Candidate{Start, Start.Bytes};
   std::optional<StorePack> Best;
   InstructionCost BestSavings = 0;
 
@@ -1963,16 +1970,15 @@ AdjacentStorePacker::findBestStorePack(ArrayRef<StoreAtOffset> Remaining) {
       continue;
 
     Align Alignment(Candidate.Bytes);
-    if (Start.Store->getAlign() < Alignment &&
-        getKnownAlignment(Start.Store->getPointerOperand(), DL, Start.Store,
-                          &AC, &DT) < Alignment)
+    if (Start.Alignment < Alignment &&
+        getKnownAlignment(Start.Ptr, DL, Start.Store, &AC, &DT) < Alignment)
       break;
 
     InstructionCost Savings = getStorePackSavings(Candidate);
     if (!Savings.isValid() || Savings < BestSavings)
       continue;
 
-    StoreInst *InsertBefore = getStorePackInsertionPoint(Candidate.Parts);
+    Instruction *InsertBefore = getStorePackInsertionPoint(Candidate.Parts);
     if (!InsertBefore)
       break;
 
@@ -2028,22 +2034,39 @@ AdjacentStorePacker::StoreMap
 AdjacentStorePacker::collectStores(BasicBlock &BB) const {
   StoreMap StoresByBase;
   for (Instruction &I : BB) {
-    auto *Store = dyn_cast<StoreInst>(&I);
-    if (!Store || !Store->isSimple() ||
-        Store->getMetadata(LLVMContext::MD_nontemporal))
+    Value *Ptr;
+    unsigned Bytes;
+    Align Alignment;
+    if (auto *SI = dyn_cast<StoreInst>(&I)) {
+      auto *C = dyn_cast<ConstantInt>(SI->getValueOperand());
+      if (!SI->isSimple() || !C || !DL.typeSizeEqualsStoreSize(C->getType()) ||
+          C->getBitWidth() >= 64)
+        continue;
+      Ptr = SI->getPointerOperand();
+      Bytes = C->getBitWidth() / 8;
+      Alignment = SI->getAlign();
+    } else if (auto *MS = dyn_cast<MemSetInst>(&I)) {
+      if (MS->isVolatile() || MS->hasOperandBundles() ||
+          !isa<ConstantInt>(MS->getValue()))
+        continue;
+      auto Len = MS->getLengthInBytes();
+      if (!Len || Len->isZero() || Len->uge(8))
+        continue;
+      Ptr = MS->getRawDest();
+      Bytes = Len->getZExtValue();
+      Alignment = MS->getDestAlign().valueOrOne();
+    } else {
+      continue;
+    }
+
+    if (I.getMetadata(LLVMContext::MD_nontemporal))
       continue;
 
-    auto *C = dyn_cast<ConstantInt>(Store->getValueOperand());
-    if (!C || !DL.typeSizeEqualsStoreSize(C->getType()) ||
-        C->getBitWidth() >= 64)
-      continue;
-
-    Value *Ptr = Store->getPointerOperand();
     int64_t Offset;
     Value *Base = GetPointerBaseWithConstantOffset(Ptr, Offset, DL,
                                                    /*AllowNonInbounds=*/false);
     if (Base->getType() == Ptr->getType() && !Base->isSwiftError())
-      StoresByBase[Base].push_back({Store, Offset});
+      StoresByBase[Base].push_back({&I, Ptr, Offset, Bytes, Alignment});
   }
   return StoresByBase;
 }
@@ -2051,13 +2074,12 @@ AdjacentStorePacker::collectStores(BasicBlock &BB) const {
 void AdjacentStorePacker::emitStorePack(const StorePack &Pack) const {
   APInt Packed = APInt::getZeroWidth();
   for (const StoreAtOffset &Part : Pack.Parts) {
-    const APInt &V =
-        cast<ConstantInt>(Part.Store->getValueOperand())->getValue();
+    APInt V = Part.getValue();
     Packed = DL.isLittleEndian() ? V.concat(Packed) : Packed.concat(V);
   }
 
   IRBuilder<> B(Pack.InsertBefore);
-  Value *Ptr = Pack.Parts.front().Store->getPointerOperand();
+  Value *Ptr = Pack.Parts.front().Ptr;
   auto *Store =
       B.CreateAlignedStore(B.getInt(Packed), Ptr, Pack.getAlignment());
   replacePartStores(Pack.Parts, Store);
