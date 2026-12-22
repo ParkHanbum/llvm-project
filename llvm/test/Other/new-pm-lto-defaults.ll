@@ -140,6 +140,7 @@
 ; CHECK-O23-NEXT: Running pass: InstCombinePass on foo
 ; CHECK-O23-NEXT: Running pass: BDCEPass on foo
 ; CHECK-O23-NEXT: Running pass: SLPVectorizerPass on foo
+; CHECK-O23-NEXT: Running pass: AdjacentStorePackingPass on foo
 ; CHECK-O23-NEXT: Running pass: VectorCombinePass on foo
 ; CHECK-O23-NEXT: Running pass: InferAlignmentPass on foo
 ; CHECK-O23-NEXT: Running pass: InstCombinePass on foo

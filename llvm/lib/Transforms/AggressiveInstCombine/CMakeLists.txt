@@ -1,4 +1,5 @@
 add_llvm_component_library(LLVMAggressiveInstCombine
+  AdjacentStorePacking.cpp
   AggressiveInstCombine.cpp
   TruncInstCombine.cpp
 
