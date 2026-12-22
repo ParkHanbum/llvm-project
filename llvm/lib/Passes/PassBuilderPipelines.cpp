@@ -37,6 +37,7 @@
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/PGOOptions.h"
 #include "llvm/Target/TargetMachine.h"
+#include "llvm/Transforms/AggressiveInstCombine/AdjacentStorePacking.h"
 #include "llvm/Transforms/AggressiveInstCombine/AggressiveInstCombine.h"
 #include "llvm/Transforms/Coroutines/CoroAnnotationElide.h"
 #include "llvm/Transforms/Coroutines/CoroCleanup.h"
@@ -291,6 +292,14 @@ static void addPipelineEndPasses(ModulePassManager &MPM,
   instructionCountersPass(MPM, /*IsPreOptimization=*/false);
   if (EnableProfcheckInPipeline)
     MPM.addPass(ProfileVerifierPass());
+}
+
+// Pack stores after inlining, MemCpyOpt and vectorization so that these passes
+// can still optimize the individual stores.
+static void addAdjacentStorePackingPass(ModulePassManager &MPM,
+                                        OptimizationLevel Level) {
+  if (Level >= OptimizationLevel::O2)
+    MPM.addPass(createModuleToFunctionPassAdaptor(AdjacentStorePackingPass()));
 }
 
 // Helper to add AnnotationRemarksPass.
@@ -1696,6 +1705,9 @@ PassBuilder::buildPerModuleDefaultPipeline(OptimizationLevel Level,
       PGOOpt->Action == PGOOptions::SampleUse)
     MPM.addPass(PseudoProbeUpdatePass());
 
+  if (!isLTOPreLink(Phase))
+    addAdjacentStorePackingPass(MPM, Level);
+
   // Emit annotation remarks.
   addAnnotationRemarksPass(MPM);
 
@@ -1759,6 +1771,7 @@ PassBuilder::buildFatLTODefaultPipeline(OptimizationLevel Level, bool ThinLTO,
     // otherwise, just use module optimization
     MPM.addPass(
         buildModuleOptimizationPipeline(Level, ThinOrFullLTOPhase::None));
+    addAdjacentStorePackingPass(MPM, Level);
     // Emit annotation remarks.
     addAnnotationRemarksPass(MPM);
   }
@@ -1917,6 +1930,7 @@ ModulePassManager PassBuilder::buildThinLTODefaultPipeline(
       Level, ThinOrFullLTOPhase::ThinLTOPostLink));
 
   invokeThinLinkTimeOptimizationLastEPCallbacks(MPM, Level);
+  addAdjacentStorePackingPass(MPM, Level);
 
   // Emit annotation remarks.
   addAnnotationRemarksPass(MPM);
@@ -2307,6 +2321,7 @@ PassBuilder::buildLTODefaultPipeline(OptimizationLevel Level,
   MPM.addPass(AllocTokenPass());
 
   invokeFullLinkTimeOptimizationLastEPCallbacks(MPM, Level);
+  addAdjacentStorePackingPass(MPM, Level);
 
   // Emit annotation remarks.
   addAnnotationRemarksPass(MPM);

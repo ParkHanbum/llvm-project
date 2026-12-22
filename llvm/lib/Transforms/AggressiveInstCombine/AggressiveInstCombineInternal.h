@@ -18,6 +18,7 @@
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Analysis/ValueTracking.h"
+#include "llvm/IR/Instructions.h"
 #include "llvm/Support/KnownBits.h"
 
 //===----------------------------------------------------------------------===//
@@ -132,6 +133,30 @@ private:
   /// \param SclTy scalar version of new type to reduce expression graph into.
   void ReduceExpressionGraph(Type *SclTy);
 };
+
+/// Replace stores in address order with a single store of their combined value.
+template <typename PartT>
+void replacePartStores(ArrayRef<PartT> Parts, StoreInst *Store) {
+  // Merge the metadata of the original stores in address order.
+  const PartT &First = Parts.front();
+  AAMDNodes AATags = First.Store->getAAMetadata();
+  SmallVector<Instruction *> Stores = {First.Store};
+  Stores.reserve(Parts.size());
+  SmallVector<DebugLoc> DbgLocs = {First.Store->getDebugLoc()};
+  DbgLocs.reserve(Parts.size());
+  for (const PartT &Part : drop_begin(Parts)) {
+    AATags = AATags.concat(Part.Store->getAAMetadata());
+    Stores.push_back(Part.Store);
+    DbgLocs.push_back(Part.Store->getDebugLoc());
+  }
+  Store->setAAMetadata(AATags);
+  Store->mergeDIAssignID(Stores);
+  Store->setDebugLoc(DebugLoc::getMergedLocations(DbgLocs));
+
+  // Remove the old stores.
+  for (const PartT &Part : Parts)
+    Part.Store->eraseFromParent();
+}
 } // end namespace llvm.
 
 #endif // LLVM_LIB_TRANSFORMS_AGGRESSIVEINSTCOMBINE_COMBINEINTERNAL_H
