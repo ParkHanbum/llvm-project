@@ -32,6 +32,7 @@ class BasicBlock;
 class DataLayout;
 class DemandedBits;
 class DominatorTree;
+class FixedVectorType;
 class Function;
 class GetElementPtrInst;
 class InsertElementInst;
@@ -207,10 +208,10 @@ private:
   bool vectorizeChainsInBlock(BasicBlock *BB, slpvectorizer::BoUpSLP &R,
                               SmallSetVector<Instruction *, 8> &FMACandidates);
 
-  std::optional<bool> vectorizeStoreChain(ArrayRef<Value *> Chain,
-                                          slpvectorizer::BoUpSLP &R,
-                                          unsigned Idx, unsigned MinVF,
-                                          unsigned &Size);
+  std::optional<bool>
+  vectorizeStoreChain(ArrayRef<Value *> Chain, slpvectorizer::BoUpSLP &R,
+                      unsigned Idx, unsigned MinVF, unsigned &Size,
+                      FixedVectorType *MixedStoreTy = nullptr);
 
   /// Single vectorization attempt for a store chain. \p vectorizeStoreChain
   /// wraps this to retry once with runtime alias checks enabled when the
@@ -222,13 +223,16 @@ private:
   std::optional<bool>
   vectorizeStoreChainImpl(ArrayRef<Value *> Chain, slpvectorizer::BoUpSLP &R,
                           unsigned Idx, unsigned MinVF, unsigned &Size,
-                          bool PriceSplittable, InstructionCost &UnsplitCost);
+                          bool PriceSplittable, InstructionCost &UnsplitCost,
+                          FixedVectorType *MixedStoreTy);
+
+  enum class StoreChainKind { Regular, AllowMasked, MixedConstants };
 
   bool vectorizeStores(
       ArrayRef<StoreInst *> Stores, slpvectorizer::BoUpSLP &R,
       DenseSet<std::tuple<Value *, Value *, Value *, Value *, unsigned>>
           &Visited,
-      bool AllowMaskedStores = true);
+      StoreChainKind Kind);
 
   /// Set by runImpl() when runtime alias check versioning changed the CFG, so
   /// run() can drop CFG-analysis preservation only when necessary.
