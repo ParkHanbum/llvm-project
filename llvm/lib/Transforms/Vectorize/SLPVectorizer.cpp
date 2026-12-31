@@ -19447,10 +19447,23 @@ BoUpSLP::getEntryCost(const TreeEntry *E, ArrayRef<Value *> VectorizedVals,
               Instruction::Store, VecTy, Factor, {}, BaseSI->getAlign(),
               BaseSI->getPointerAddressSpace(), CostKind);
         } else {
-          TTI::OperandValueInfo OpInfo = TTI::getOperandInfo(E->getOperand(0));
-          VecStCost = TTI->getMemoryOpCost(
-              Instruction::Store, VecTy, BaseSI->getAlign(),
-              BaseSI->getPointerAddressSpace(), CostKind, OpInfo);
+          ArrayRef<Value *> Values = E->getOperand(0);
+          TTI::OperandValueInfo OpInfo = TTI::getOperandInfo(Values);
+          // A target may be able to reuse parts of a split constant store.
+          // Supply the vector only when the lanes are already in memory order.
+          if (CostKind == TTI::TCK_RecipThroughput && E->isInOrder() &&
+              ScalarTy == OrigScalarTy && OpInfo.isConstant() &&
+              !OpInfo.isUniform() &&
+              ConstantDataVector::isElementTypeCompatible(ScalarTy)) {
+            Constant *C = ConstantVector::get(
+                to_vector(map_range(Values, CastTo<Constant>)));
+            VecStCost = TTI->getInstructionCost(
+                BaseSI, {C, BaseSI->getPointerOperand()}, CostKind);
+          } else {
+            VecStCost = TTI->getMemoryOpCost(
+                Instruction::Store, VecTy, BaseSI->getAlign(),
+                BaseSI->getPointerAddressSpace(), CostKind, OpInfo);
+          }
         }
       }
       return VecStCost + CommonCost;

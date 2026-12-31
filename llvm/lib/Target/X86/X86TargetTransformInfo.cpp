@@ -50,11 +50,13 @@
 
 #include "X86TargetTransformInfo.h"
 #include "llvm/ADT/SmallBitVector.h"
+#include "llvm/ADT/StringRef.h"
 #include "llvm/Analysis/TargetTransformInfo.h"
 #include "llvm/CodeGen/Analysis.h"
 #include "llvm/CodeGen/BasicTTIImpl.h"
 #include "llvm/CodeGen/CostTable.h"
 #include "llvm/CodeGen/TargetLowering.h"
+#include "llvm/IR/Constants.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include <optional>
@@ -6124,12 +6126,61 @@ X86TTIImpl::getReplicationShuffleCost(Type *EltTy, int ReplicationFactor,
   return NumDstVectorsDemanded * SingleShuffleCost;
 }
 
+InstructionCost
+X86TTIImpl::getInstructionCost(const User *U, ArrayRef<const Value *> Operands,
+                               TTI::TargetCostKind CostKind) const {
+  auto *SI = dyn_cast<StoreInst>(U);
+  if (!SI || CostKind != TTI::TCK_RecipThroughput ||
+      Operands[0] == SI->getValueOperand())
+    return BaseT::getInstructionCost(U, Operands, CostKind);
+
+  // SLP can substitute a constant vector for the scalar value in SI.
+  // Pass the replacement through to the memory cost model.
+  const Value *Val = Operands[0];
+  Type *Ty = Val->getType();
+  return getMemoryOpCost(
+      Instruction::Store, Ty, SI->getAlign(), SI->getPointerAddressSpace(),
+      CostKind, TTI::getOperandInfo(Val),
+      Ty == SI->getValueOperand()->getType() ? SI : nullptr, Val);
+}
+
 InstructionCost X86TTIImpl::getMemoryOpCost(unsigned Opcode, Type *Src,
                                             Align Alignment,
                                             unsigned AddressSpace,
                                             TTI::TargetCostKind CostKind,
                                             TTI::OperandValueInfo OpInfo,
                                             const Instruction *I) const {
+  auto *SI = dyn_cast_or_null<StoreInst>(I);
+  return getMemoryOpCost(Opcode, Src, Alignment, AddressSpace, CostKind, OpInfo,
+                         I, SI ? SI->getValueOperand() : nullptr);
+}
+
+// A constant store can reuse its first load when every legal part is
+// identical. A smaller tail or a promoted element changes the layout.
+static Type *getConstantStoreLoadType(Type *Src, MVT VT,
+                                      const Value *StoredValue) {
+  auto *C = dyn_cast_or_null<ConstantDataVector>(StoredValue);
+  if (!C || C->getType() != Src || !VT.isFixedLengthVector() ||
+      VT.getFixedSizeInBits() < 128)
+    return Src;
+
+  // Compare adjacent parts bit-for-bit. ConstantDataVector excludes
+  // undef and poison elements and preserves the sign of floating-point zero.
+  StringRef Data = C->getRawDataValues();
+  unsigned PartBytes = VT.getStoreSize();
+  if (Data.size() <= PartBytes || Data.size() % PartBytes != 0 ||
+      Data.drop_front(PartBytes) != Data.drop_back(PartBytes))
+    return Src;
+
+  Type *PartTy = EVT(VT).getTypeForEVT(Src->getContext());
+  return PartTy->getScalarType() == C->getElementType() ? PartTy : Src;
+}
+
+InstructionCost
+X86TTIImpl::getMemoryOpCost(unsigned Opcode, Type *Src, Align Alignment,
+                            unsigned AddressSpace, TTI::TargetCostKind CostKind,
+                            TTI::OperandValueInfo OpInfo, const Instruction *I,
+                            const Value *StoredValue) const {
   // FIXME: Load latency isn't handled here
   if (Opcode == Instruction::Load && CostKind == TTI::TCK_Latency)
     return BaseT::getMemoryOpCost(Opcode, Src, Alignment, AddressSpace,
@@ -6162,10 +6213,15 @@ InstructionCost X86TTIImpl::getMemoryOpCost(unsigned Opcode, Type *Src,
 
   InstructionCost Cost = 0;
 
-  // Add a cost for constant load to vector.
-  if (Opcode == Instruction::Store && OpInfo.isConstant())
-    Cost += getMemoryOpCost(Instruction::Load, Src, DL.getABITypeAlign(Src),
-                            /*AddressSpace=*/0, CostKind, OpInfo);
+  // Uniform constants are already handled by the load cost below.
+  if (Opcode == Instruction::Store && OpInfo.isConstant()) {
+    Type *LoadTy = Src;
+    if (!OpInfo.isUniform())
+      LoadTy = getConstantStoreLoadType(Src, LT.second, StoredValue);
+    Cost +=
+        getMemoryOpCost(Instruction::Load, LoadTy, DL.getABITypeAlign(LoadTy),
+                        /*AddressSpace=*/0, CostKind, OpInfo);
+  }
 
   // Handle the simple case of non-vectors.
   // NOTE: this assumes that legalization never creates vector from scalars!
