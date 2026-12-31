@@ -24475,14 +24475,21 @@ bool DAGCombiner::tryStoreMergeOfConstants(
     unsigned LastLegalVectorType = 1;
     bool LastIntegerTrunc = false;
     bool NonZero = false;
+    bool HasNonImmediate = false;
     unsigned FirstZeroAfterNonZero = NumConsecutiveStores;
     for (unsigned i = 0; i < NumConsecutiveStores; ++i) {
       StoreSDNode *ST = cast<StoreSDNode>(StoreNodes[i].MemNode);
       SDValue StoredVal = ST->getValue();
       bool IsElementZero = false;
-      if (ConstantSDNode *C = dyn_cast<ConstantSDNode>(StoredVal))
+      if (auto *C = dyn_cast<ConstantSDNode>(StoredVal)) {
         IsElementZero = C->isZero();
-      else if (ConstantFPSDNode *C = dyn_cast<ConstantFPSDNode>(StoredVal))
+        // The immediate query takes a signed 64-bit value. Do not inspect
+        // opaque constants or price the untruncated value of a narrow store.
+        if (AllowVectors && !HasNonImmediate && !IsElementZero &&
+            !C->isOpaque() && StoredVal.getValueType() == MemVT &&
+            MemVT.getSizeInBits() <= 64)
+          HasNonImmediate = !TLI.isLegalStoreImmediate(C->getSExtValue());
+      } else if (ConstantFPSDNode *C = dyn_cast<ConstantFPSDNode>(StoredVal))
         IsElementZero = C->getConstantFPValue()->isNullValue();
       else if (ISD::isBuildVectorAllZeros(StoredVal))
         IsElementZero = true;
@@ -24528,8 +24535,9 @@ bool DAGCombiner::tryStoreMergeOfConstants(
 
       // We only use vectors if the target allows it and the function is not
       // marked with the noimplicitfloat attribute.
-      if (TLI.storeOfVectorConstantIsCheap(!NonZero, MemVT, i + 1, FirstStoreAS) &&
-          AllowVectors) {
+      if (AllowVectors &&
+          TLI.storeOfVectorConstantIsCheap(!NonZero, MemVT, i + 1, FirstStoreAS,
+                                           HasNonImmediate)) {
         // Find a legal type for the vector store.
         unsigned Elts = (i + 1) * NumMemElts;
         EVT Ty = EVT::getVectorVT(Context, MemVT.getScalarType(), Elts);

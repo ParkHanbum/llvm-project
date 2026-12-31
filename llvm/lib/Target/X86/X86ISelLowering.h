@@ -602,11 +602,8 @@ namespace llvm {
                               bool MathUsed) const override;
 
     bool storeOfVectorConstantIsCheap(bool IsZero, EVT MemVT, unsigned NumElem,
-                                      unsigned AddrSpace) const override {
-      // If we can replace more than 2 scalar stores, there will be a reduction
-      // in instructions even after we add a vector constant load.
-      return IsZero || NumElem > 2;
-    }
+                                      unsigned AddrSpace,
+                                      bool HasNonImmediate) const override;
 
     bool isLoadBitCastBeneficial(EVT LoadVT, EVT BitcastVT,
                                  const SelectionDAG &DAG,

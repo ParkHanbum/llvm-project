@@ -355,6 +355,21 @@ public:
   /// Checks if the stored values of the root stores are split into halves.
   bool isSplittingStoredValues() const { return SplitStoredValues; }
 
+  /// Let the target break ties for a plain chain of constant stores. It may
+  /// know which constants need a register even when the store costs are equal.
+  bool preferVectorizedConstantStore() const {
+    const TreeEntry &E = Candidate.getRootNode();
+    if (CostKind != TTI::TCK_RecipThroughput ||
+        E.State != TreeEntry::Vectorize || E.getInterleaveFactor() ||
+        E.getOpcode() != Instruction::Store)
+      return false;
+    ArrayRef<Value *> Values = E.getOperand(0);
+    auto *SI = cast<StoreInst>(E.getMainOp());
+    return all_of(Values, IsaPred<Constant>) &&
+           TTI->preferVectorizedConstantStore(Values,
+                                              SI->getPointerAddressSpace());
+  }
+
   /// Checks if the graph is built for the \p Stores and their stored values,
   /// looking through the vectorized cast node, are vectorized as the alternate
   /// node with the different opcodes in the halves.
@@ -33109,7 +33124,9 @@ std::optional<bool> SLPVectorizerPass::vectorizeStoreChainImpl(
     UnsplitCost = Cost;
     return false;
   }
-  if (Cost < -R.getCostThreshold() &&
+  if ((Cost < -R.getCostThreshold() ||
+       (Cost == 0 && R.getCostThreshold() == 0 &&
+        R.preferVectorizedConstantStore())) &&
       (!R.isSplittingStoredValues() || Cost < UnsplitCost)) {
     LLVM_DEBUG(dbgs() << "SLP: Decided to vectorize cost = " << Cost << "\n");
 

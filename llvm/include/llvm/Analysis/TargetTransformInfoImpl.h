@@ -1208,6 +1208,11 @@ public:
 
   virtual bool preferSLPInstCountCheck() const { return true; }
 
+  virtual bool preferVectorizedConstantStore(ArrayRef<Value *> Values,
+                                             unsigned AddressSpace) const {
+    return false;
+  }
+
   virtual bool preferPredicatedReductionSelect() const { return false; }
 
   virtual bool preferEpilogueVectorization(ElementCount Iters) const {

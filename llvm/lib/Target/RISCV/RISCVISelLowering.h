@@ -223,7 +223,8 @@ public:
   }
 
   bool storeOfVectorConstantIsCheap(bool IsZero, EVT MemVT, unsigned NumElem,
-                                    unsigned AddrSpace) const override {
+                                    unsigned AddrSpace,
+                                    bool HasNonImmediate) const override {
     // Replacing 4 or more element stores is a net reduction in instructions
     // even after accounting for the vmv.v.i needed to materialize the zero
     // vector.  MemVT may already be a vector, since memset lowers to LMUL1

@@ -1619,6 +1619,11 @@ bool TargetTransformInfo::preferSLPInstCountCheck() const {
   return TTIImpl->preferSLPInstCountCheck();
 }
 
+bool TargetTransformInfo::preferVectorizedConstantStore(
+    ArrayRef<Value *> Values, unsigned AddressSpace) const {
+  return TTIImpl->preferVectorizedConstantStore(Values, AddressSpace);
+}
+
 bool TargetTransformInfo::preferPredicatedReductionSelect() const {
   return TTIImpl->preferPredicatedReductionSelect();
 }

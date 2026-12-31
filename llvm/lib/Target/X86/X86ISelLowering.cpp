@@ -37296,6 +37296,15 @@ bool X86TargetLowering::isLegalStoreImmediate(int64_t Imm) const {
   return isInt<32>(Imm);
 }
 
+bool X86TargetLowering::storeOfVectorConstantIsCheap(
+    bool IsZero, EVT MemVT, unsigned NumElem, unsigned AddrSpace,
+    bool HasNonImmediate) const {
+  // A constant-pool load and a store replace more than two scalar stores.
+  // Even a pair saves an instruction if a scalar needs a register first.
+  return IsZero || NumElem > 2 ||
+         (NumElem == 2 && MemVT == MVT::i64 && HasNonImmediate);
+}
+
 bool X86TargetLowering::isTruncateFree(EVT VT1, EVT VT2) const {
   if (!VT1.isScalarInteger() || !VT2.isScalarInteger())
     return false;

@@ -981,9 +981,9 @@ bool AMDGPUTargetLowering::isFNegFree(EVT VT) const {
   return EltVT == MVT::f32 || EltVT == MVT::f64 || EltVT == MVT::bf16;
 }
 
-bool AMDGPUTargetLowering:: storeOfVectorConstantIsCheap(bool IsZero, EVT MemVT,
-                                                         unsigned NumElem,
-                                                         unsigned AS) const {
+bool AMDGPUTargetLowering::storeOfVectorConstantIsCheap(
+    bool IsZero, EVT MemVT, unsigned NumElem, unsigned AS,
+    bool HasNonImmediate) const {
   return true;
 }
 

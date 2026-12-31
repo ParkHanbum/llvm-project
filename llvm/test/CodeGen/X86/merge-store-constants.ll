@@ -26,10 +26,6 @@ define void @big_nonzero_16_bytes(ptr nocapture %a) {
   ret void
 }
 
-; TODO: We assumed that two 64-bit stores were better than 1 vector load and 1 vector store.
-; But if the 64-bit constants can't be represented as sign-extended 32-bit constants, then
-; it takes extra instructions to do this in scalar.
-
 define void @big_nonzero_16_bytes_big64bit_constants(ptr nocapture %a) {
 ; X32-LABEL: big_nonzero_16_bytes_big64bit_constants:
 ; X32:       # %bb.0:
@@ -40,15 +36,72 @@ define void @big_nonzero_16_bytes_big64bit_constants(ptr nocapture %a) {
 ;
 ; X64-LABEL: big_nonzero_16_bytes_big64bit_constants:
 ; X64:       # %bb.0:
-; X64-NEXT:    movabsq $4294967297, %rax # imm = 0x100000001
-; X64-NEXT:    movq %rax, (%rdi)
-; X64-NEXT:    movabsq $12884901889, %rax # imm = 0x300000001
-; X64-NEXT:    movq %rax, 8(%rdi)
+; X64-NEXT:    vmovaps {{.*#+}} xmm0 = [4294967297,12884901889]
+; X64-NEXT:    vmovups %xmm0, (%rdi)
 ; X64-NEXT:    retq
   %arrayidx1 = getelementptr inbounds i64, ptr %a, i64 1
 
   store i64 4294967297, ptr %a
   store i64 12884901889, ptr %arrayidx1
+  ret void
+}
+
+; A pair of scalar stores can encode two sign-extended imm32 values.
+
+define void @fits_imm32(ptr %p) {
+; X32-LABEL: fits_imm32:
+; X32:       # %bb.0:
+; X32-NEXT:    movl {{[0-9]+}}(%esp), %eax
+; X32-NEXT:    vmovaps {{.*#+}} xmm0 = [2147483648,4294967295,2147483647,0]
+; X32-NEXT:    vmovups %xmm0, (%eax)
+; X32-NEXT:    retl
+;
+; X64-LABEL: fits_imm32:
+; X64:       # %bb.0:
+; X64-NEXT:    movq $-2147483648, (%rdi) # imm = 0x80000000
+; X64-NEXT:    movq $2147483647, 8(%rdi) # imm = 0x7FFFFFFF
+; X64-NEXT:    retq
+  %q = getelementptr inbounds i64, ptr %p, i64 1
+  store i64 -2147483648, ptr %p, align 8
+  store i64 2147483647, ptr %q, align 8
+  ret void
+}
+
+define void @needs_reg_first(ptr %p) {
+; X32-LABEL: needs_reg_first:
+; X32:       # %bb.0:
+; X32-NEXT:    movl {{[0-9]+}}(%esp), %eax
+; X32-NEXT:    vmovaps {{.*#+}} xmm0 = [2147483647,4294967295,1,0]
+; X32-NEXT:    vmovups %xmm0, (%eax)
+; X32-NEXT:    retl
+;
+; X64-LABEL: needs_reg_first:
+; X64:       # %bb.0:
+; X64-NEXT:    vmovaps {{.*#+}} xmm0 = [18446744071562067967,1]
+; X64-NEXT:    vmovups %xmm0, (%rdi)
+; X64-NEXT:    retq
+  %q = getelementptr inbounds i64, ptr %p, i64 1
+  store i64 -2147483649, ptr %p, align 8
+  store i64 1, ptr %q, align 8
+  ret void
+}
+
+define void @needs_reg_second(ptr %p) {
+; X32-LABEL: needs_reg_second:
+; X32:       # %bb.0:
+; X32-NEXT:    movl {{[0-9]+}}(%esp), %eax
+; X32-NEXT:    vmovaps {{.*#+}} xmm0 = [1,0,2147483648,0]
+; X32-NEXT:    vmovups %xmm0, (%eax)
+; X32-NEXT:    retl
+;
+; X64-LABEL: needs_reg_second:
+; X64:       # %bb.0:
+; X64-NEXT:    vmovaps {{.*#+}} xmm0 = [1,2147483648]
+; X64-NEXT:    vmovups %xmm0, (%rdi)
+; X64-NEXT:    retq
+  %q = getelementptr inbounds i64, ptr %p, i64 1
+  store i64 1, ptr %p, align 8
+  store i64 2147483648, ptr %q, align 8
   ret void
 }
 

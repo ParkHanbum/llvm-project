@@ -2084,6 +2084,12 @@ public:
   /// of this heuristic.
   LLVM_ABI bool preferSLPInstCountCheck() const;
 
+  /// When throughput costs tie, should SLP prefer one vector store over the
+  /// consecutive scalar stores of \p Values? Each store contributes one value,
+  /// including duplicates.
+  LLVM_ABI bool preferVectorizedConstantStore(ArrayRef<Value *> Values,
+                                              unsigned AddressSpace) const;
+
   /// \returns True if the target prefers reductions of \p Kind to be performed
   /// in the loop.
   LLVM_ABI bool preferInLoopReduction(RecurKind Kind, Type *Ty) const;

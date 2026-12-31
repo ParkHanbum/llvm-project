@@ -731,10 +731,12 @@ public:
 
   /// Return true if it is expected to be cheaper to do a store of vector
   /// constant with the given size and type for the address space than to
-  /// store the individual scalar element constants.
+  /// store the individual scalar element constants. HasNonImmediate indicates
+  /// that at least one integer constant cannot be stored as an immediate.
   virtual bool storeOfVectorConstantIsCheap(bool IsZero, EVT MemVT,
                                             unsigned NumElem,
-                                            unsigned AddrSpace) const {
+                                            unsigned AddrSpace,
+                                            bool HasNonImmediate) const {
     return IsZero;
   }
 

@@ -261,9 +261,9 @@ public:
                                const MachineMemOperand &MMO) const final;
   bool shouldCombineMemoryType(EVT VT) const;
 
-  bool storeOfVectorConstantIsCheap(bool IsZero, EVT MemVT,
-                                    unsigned NumElem,
-                                    unsigned AS) const override;
+  bool storeOfVectorConstantIsCheap(bool IsZero, EVT MemVT, unsigned NumElem,
+                                    unsigned AS,
+                                    bool HasNonImmediate) const override;
   bool aggressivelyPreferBuildVectorSources(EVT VecVT) const override;
   bool isCheapToSpeculateCttz(Type *Ty) const override;
   bool isCheapToSpeculateCtlz(Type *Ty) const override;

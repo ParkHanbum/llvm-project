@@ -8530,6 +8530,27 @@ bool X86TTIImpl::isVectorShiftByScalarCheap(Type *Ty) const {
   return true;
 }
 
+bool X86TTIImpl::preferVectorizedConstantStore(ArrayRef<Value *> Values,
+                                               unsigned AddressSpace) const {
+  // Wider chains may be split into multiple stores. Only break ties for
+  // two i64 stores that fit in one XMM register.
+  if (Values.size() != 2 || !ST->is64Bit() || !TLI->isTypeLegal(MVT::v2i64))
+    return false;
+
+  bool IsZero = true;
+  bool HasNonImmediate = false;
+  for (Value *V : Values) {
+    auto *C = dyn_cast<ConstantInt>(V);
+    if (!C || !C->getType()->isIntegerTy(64))
+      return false;
+    IsZero &= C->isZero();
+    HasNonImmediate |= !TLI->isLegalStoreImmediate(C->getSExtValue());
+  }
+
+  return TLI->storeOfVectorConstantIsCheap(IsZero, MVT::i64, Values.size(),
+                                           AddressSpace, HasNonImmediate);
+}
+
 unsigned X86TTIImpl::getStoreMinimumVF(unsigned VF, Type *ScalarMemTy,
                                        Type *ScalarValTy, Align Alignment,
                                        unsigned AddrSpace) const {
