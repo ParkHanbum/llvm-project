@@ -1603,6 +1603,10 @@ public:
     case Instruction::Store: {
       auto *SI = cast<StoreInst>(U);
       Type *ValTy = Operands[0]->getType();
+      // SLP can query a vector store using a scalar store as the template.
+      // Only use the original instruction as context for a matching type.
+      if (ValTy != SI->getValueOperand()->getType())
+        I = nullptr;
       TTI::OperandValueInfo OpInfo = TTI::getOperandInfo(Operands[0]);
       return TargetTTI->getMemoryOpCost(Opcode, ValTy, SI->getAlign(),
                                         SI->getPointerAddressSpace(), CostKind,
