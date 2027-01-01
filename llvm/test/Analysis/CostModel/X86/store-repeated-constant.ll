@@ -4,11 +4,11 @@
 ; RUN: opt < %s -passes='print<cost-model>' -disable-output -cost-kind=all -mtriple=x86_64-- -mcpu=x86-64-v4 2>&1 | FileCheck %s --check-prefixes=AVX512
 ; RUN: opt < %s -passes='print<cost-model>' -disable-output -cost-kind=all -mtriple=x86_64-- -mcpu=sandybridge 2>&1 | FileCheck %s --check-prefixes=AVX1
 
-; FIXME: SSE counts the load of the same constant pair twice.
+; An SSE store of two identical pairs needs one load and two stores.
 define void @store_pairs(ptr %p) {
 ; SSE-LABEL: 'store_pairs'
 ; SSE-NEXT:  Cost Model: Found costs of RThru:2 CodeSize:1 Lat:1 SizeLat:1 for: store <2 x i64> <i64 13, i64 0>, ptr %p, align 8
-; SSE-NEXT:  Cost Model: Found costs of RThru:4 CodeSize:1 Lat:1 SizeLat:1 for: store <4 x i64> <i64 13, i64 0, i64 13, i64 0>, ptr %p, align 8
+; SSE-NEXT:  Cost Model: Found costs of RThru:3 CodeSize:1 Lat:1 SizeLat:1 for: store <4 x i64> <i64 13, i64 0, i64 13, i64 0>, ptr %p, align 8
 ; SSE-NEXT:  Cost Model: Found costs of RThru:4 CodeSize:1 Lat:1 SizeLat:1 for: store <4 x i64> <i64 13, i64 0, i64 17, i64 0>, ptr %p, align 8
 ; SSE-NEXT:  Cost Model: Found costs of RThru:4 CodeSize:1 Lat:1 SizeLat:1 for: store <4 x i64> <i64 13, i64 0, i64 0, i64 13>, ptr %p, align 8
 ; SSE-NEXT:  Cost Model: Found costs of RThru:3 CodeSize:1 Lat:1 SizeLat:1 for: store <4 x i64> splat (i64 13), ptr %p, align 8
@@ -49,15 +49,15 @@ define void @store_pairs(ptr %p) {
 ; Reuse is possible only if every part matches at the legalized width.
 define void @store_wide(ptr %p) {
 ; SSE-LABEL: 'store_wide'
-; SSE-NEXT:  Cost Model: Found costs of RThru:8 CodeSize:1 Lat:1 SizeLat:1 for: store <8 x i64> <i64 13, i64 0, i64 13, i64 0, i64 13, i64 0, i64 13, i64 0>, ptr %p, align 8
+; SSE-NEXT:  Cost Model: Found costs of RThru:5 CodeSize:1 Lat:1 SizeLat:1 for: store <8 x i64> <i64 13, i64 0, i64 13, i64 0, i64 13, i64 0, i64 13, i64 0>, ptr %p, align 8
 ; SSE-NEXT:  Cost Model: Found costs of RThru:8 CodeSize:1 Lat:1 SizeLat:1 for: store <8 x i64> <i64 13, i64 0, i64 17, i64 0, i64 13, i64 0, i64 17, i64 0>, ptr %p, align 8
 ; SSE-NEXT:  Cost Model: Found costs of RThru:8 CodeSize:1 Lat:1 SizeLat:1 for: store <8 x i64> <i64 13, i64 0, i64 17, i64 0, i64 13, i64 0, i64 19, i64 0>, ptr %p, align 8
 ; SSE-NEXT:  Cost Model: Found costs of RThru:16 CodeSize:1 Lat:1 SizeLat:1 for: store <16 x i64> <i64 13, i64 0, i64 17, i64 0, i64 19, i64 0, i64 23, i64 0, i64 13, i64 0, i64 17, i64 0, i64 19, i64 0, i64 23, i64 0>, ptr %p, align 8
 ; SSE-NEXT:  Cost Model: Found costs of RThru:0 CodeSize:1 Lat:1 SizeLat:1 for: ret void
 ;
 ; AVX2-LABEL: 'store_wide'
-; AVX2-NEXT:  Cost Model: Found costs of RThru:4 CodeSize:1 Lat:1 SizeLat:1 for: store <8 x i64> <i64 13, i64 0, i64 13, i64 0, i64 13, i64 0, i64 13, i64 0>, ptr %p, align 8
-; AVX2-NEXT:  Cost Model: Found costs of RThru:4 CodeSize:1 Lat:1 SizeLat:1 for: store <8 x i64> <i64 13, i64 0, i64 17, i64 0, i64 13, i64 0, i64 17, i64 0>, ptr %p, align 8
+; AVX2-NEXT:  Cost Model: Found costs of RThru:3 CodeSize:1 Lat:1 SizeLat:1 for: store <8 x i64> <i64 13, i64 0, i64 13, i64 0, i64 13, i64 0, i64 13, i64 0>, ptr %p, align 8
+; AVX2-NEXT:  Cost Model: Found costs of RThru:3 CodeSize:1 Lat:1 SizeLat:1 for: store <8 x i64> <i64 13, i64 0, i64 17, i64 0, i64 13, i64 0, i64 17, i64 0>, ptr %p, align 8
 ; AVX2-NEXT:  Cost Model: Found costs of RThru:4 CodeSize:1 Lat:1 SizeLat:1 for: store <8 x i64> <i64 13, i64 0, i64 17, i64 0, i64 13, i64 0, i64 19, i64 0>, ptr %p, align 8
 ; AVX2-NEXT:  Cost Model: Found costs of RThru:8 CodeSize:1 Lat:1 SizeLat:1 for: store <16 x i64> <i64 13, i64 0, i64 17, i64 0, i64 19, i64 0, i64 23, i64 0, i64 13, i64 0, i64 17, i64 0, i64 19, i64 0, i64 23, i64 0>, ptr %p, align 8
 ; AVX2-NEXT:  Cost Model: Found costs of RThru:0 CodeSize:1 Lat:1 SizeLat:1 for: ret void
@@ -66,12 +66,12 @@ define void @store_wide(ptr %p) {
 ; AVX512-NEXT:  Cost Model: Found costs of RThru:2 CodeSize:1 Lat:1 SizeLat:1 for: store <8 x i64> <i64 13, i64 0, i64 13, i64 0, i64 13, i64 0, i64 13, i64 0>, ptr %p, align 8
 ; AVX512-NEXT:  Cost Model: Found costs of RThru:2 CodeSize:1 Lat:1 SizeLat:1 for: store <8 x i64> <i64 13, i64 0, i64 17, i64 0, i64 13, i64 0, i64 17, i64 0>, ptr %p, align 8
 ; AVX512-NEXT:  Cost Model: Found costs of RThru:2 CodeSize:1 Lat:1 SizeLat:1 for: store <8 x i64> <i64 13, i64 0, i64 17, i64 0, i64 13, i64 0, i64 19, i64 0>, ptr %p, align 8
-; AVX512-NEXT:  Cost Model: Found costs of RThru:4 CodeSize:1 Lat:1 SizeLat:1 for: store <16 x i64> <i64 13, i64 0, i64 17, i64 0, i64 19, i64 0, i64 23, i64 0, i64 13, i64 0, i64 17, i64 0, i64 19, i64 0, i64 23, i64 0>, ptr %p, align 8
+; AVX512-NEXT:  Cost Model: Found costs of RThru:3 CodeSize:1 Lat:1 SizeLat:1 for: store <16 x i64> <i64 13, i64 0, i64 17, i64 0, i64 19, i64 0, i64 23, i64 0, i64 13, i64 0, i64 17, i64 0, i64 19, i64 0, i64 23, i64 0>, ptr %p, align 8
 ; AVX512-NEXT:  Cost Model: Found costs of RThru:0 CodeSize:1 Lat:1 SizeLat:1 for: ret void
 ;
 ; AVX1-LABEL: 'store_wide'
-; AVX1-NEXT:  Cost Model: Found costs of RThru:8 CodeSize:1 Lat:1 SizeLat:1 for: store <8 x i64> <i64 13, i64 0, i64 13, i64 0, i64 13, i64 0, i64 13, i64 0>, ptr %p, align 8
-; AVX1-NEXT:  Cost Model: Found costs of RThru:8 CodeSize:1 Lat:1 SizeLat:1 for: store <8 x i64> <i64 13, i64 0, i64 17, i64 0, i64 13, i64 0, i64 17, i64 0>, ptr %p, align 8
+; AVX1-NEXT:  Cost Model: Found costs of RThru:6 CodeSize:1 Lat:1 SizeLat:1 for: store <8 x i64> <i64 13, i64 0, i64 13, i64 0, i64 13, i64 0, i64 13, i64 0>, ptr %p, align 8
+; AVX1-NEXT:  Cost Model: Found costs of RThru:6 CodeSize:1 Lat:1 SizeLat:1 for: store <8 x i64> <i64 13, i64 0, i64 17, i64 0, i64 13, i64 0, i64 17, i64 0>, ptr %p, align 8
 ; AVX1-NEXT:  Cost Model: Found costs of RThru:8 CodeSize:1 Lat:1 SizeLat:1 for: store <8 x i64> <i64 13, i64 0, i64 17, i64 0, i64 13, i64 0, i64 19, i64 0>, ptr %p, align 8
 ; AVX1-NEXT:  Cost Model: Found costs of RThru:16 CodeSize:1 Lat:1 SizeLat:1 for: store <16 x i64> <i64 13, i64 0, i64 17, i64 0, i64 19, i64 0, i64 23, i64 0, i64 13, i64 0, i64 17, i64 0, i64 19, i64 0, i64 23, i64 0>, ptr %p, align 8
 ; AVX1-NEXT:  Cost Model: Found costs of RThru:0 CodeSize:1 Lat:1 SizeLat:1 for: ret void
@@ -86,7 +86,7 @@ define void @store_wide(ptr %p) {
 ; SSE uses three complete parts. AVX2 has a four-lane part and a tail.
 define void @store_six_lanes(ptr %p) {
 ; SSE-LABEL: 'store_six_lanes'
-; SSE-NEXT:  Cost Model: Found costs of RThru:6 CodeSize:1 Lat:1 SizeLat:1 for: store <6 x i64> <i64 13, i64 0, i64 13, i64 0, i64 13, i64 0>, ptr %p, align 8
+; SSE-NEXT:  Cost Model: Found costs of RThru:4 CodeSize:1 Lat:1 SizeLat:1 for: store <6 x i64> <i64 13, i64 0, i64 13, i64 0, i64 13, i64 0>, ptr %p, align 8
 ; SSE-NEXT:  Cost Model: Found costs of RThru:6 CodeSize:1 Lat:1 SizeLat:1 for: store <6 x i64> <i64 13, i64 0, i64 13, i64 0, i64 17, i64 0>, ptr %p, align 8
 ; SSE-NEXT:  Cost Model: Found costs of RThru:6 CodeSize:1 Lat:1 SizeLat:1 for: store <6 x i64> <i64 13, i64 0, i64 17, i64 13, i64 0, i64 17>, ptr %p, align 8
 ; SSE-NEXT:  Cost Model: Found costs of RThru:0 CodeSize:1 Lat:1 SizeLat:1 for: ret void
@@ -118,7 +118,7 @@ define void @store_six_lanes(ptr %p) {
 ; Compare the bit patterns, including the sign of zero.
 define void @store_fp(ptr %p) {
 ; SSE-LABEL: 'store_fp'
-; SSE-NEXT:  Cost Model: Found costs of RThru:4 CodeSize:1 Lat:1 SizeLat:1 for: store <4 x double> <double 1.300000e+01, double 0.000000e+00, double 1.300000e+01, double 0.000000e+00>, ptr %p, align 8
+; SSE-NEXT:  Cost Model: Found costs of RThru:3 CodeSize:1 Lat:1 SizeLat:1 for: store <4 x double> <double 1.300000e+01, double 0.000000e+00, double 1.300000e+01, double 0.000000e+00>, ptr %p, align 8
 ; SSE-NEXT:  Cost Model: Found costs of RThru:4 CodeSize:1 Lat:1 SizeLat:1 for: store <4 x double> <double 1.300000e+01, double 0.000000e+00, double 1.300000e+01, double -0.000000e+00>, ptr %p, align 8
 ; SSE-NEXT:  Cost Model: Found costs of RThru:0 CodeSize:1 Lat:1 SizeLat:1 for: ret void
 ;
@@ -145,7 +145,7 @@ define void @store_fp(ptr %p) {
 ; Only fully defined constants with unchanged element types qualify.
 define void @store_other_types(ptr %p) {
 ; SSE-LABEL: 'store_other_types'
-; SSE-NEXT:  Cost Model: Found costs of RThru:4 CodeSize:1 Lat:1 SizeLat:1 for: store <8 x i32> <i32 13, i32 0, i32 17, i32 0, i32 13, i32 0, i32 17, i32 0>, ptr %p, align 4
+; SSE-NEXT:  Cost Model: Found costs of RThru:3 CodeSize:1 Lat:1 SizeLat:1 for: store <8 x i32> <i32 13, i32 0, i32 17, i32 0, i32 13, i32 0, i32 17, i32 0>, ptr %p, align 4
 ; SSE-NEXT:  Cost Model: Found costs of RThru:8 CodeSize:1 Lat:1 SizeLat:1 for: store <8 x i64> <i64 13, i64 0, i64 poison, i64 0, i64 13, i64 0, i64 poison, i64 0>, ptr %p, align 8
 ; SSE-NEXT:  Cost Model: Found costs of RThru:4 CodeSize:1 Lat:1 SizeLat:1 for: store <4 x i64> <i64 13, i64 0, i64 13, i64 undef>, ptr %p, align 8
 ; SSE-NEXT:  Cost Model: Found costs of RThru:4 CodeSize:1 Lat:1 SizeLat:1 for: store <16 x i24> <i24 13, i24 0, i24 17, i24 0, i24 19, i24 0, i24 23, i24 0, i24 13, i24 0, i24 17, i24 0, i24 19, i24 0, i24 23, i24 0>, ptr %p, align 1
